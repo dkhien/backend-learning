@@ -1,9 +1,8 @@
-# Learning-optimisation features (renderer round 2; run after job 10-renderer is done)
-Owner files: renderer.js, styles.css, i18n.js (UI strings), tests/*, CLAUDE.md. No data edits except as noted. Use real-browser harness (Playwright, scratchpad pw/) to verify, screenshots at 1280 and 390 wide; LOOK at them.
-1. Resume: persist (localStorage key `pe-resume`: {week, tab, lab, step, ts}) and restore; Overview shows a "Continue: <week> · <tab> · step n" card (hidden when nothing saved). Keep `pe-v3`, `pe-theme`, `pe-lang`, `pe-cards` untouched.
-2. Sidebar progress ring/bar per week (from checklist ticks + labs visited + review done: simple weighted %), tiny; and a "N cards due" badge on Interview Prep (from cards.js); overview shows overall %.
-3. Takeaway card: if `week.recap` (array of exactly 3 short strings) exists, show it as "Remember this" at the end of tab 1 and top of tab 3 (and offer these 3 lines as extra flashcards: id `${weekId}:r${i}`, add to collectCards without disturbing existing ids).
-4. Sidebar search box (filters weeks by title/subtitle/terms/qa text, highlights matches, keyboard `/` focuses it, Esc clears).
-5. Estimated time chips per tab: derive from data (`hours` split: Understand ≈ 15%, Lab ≈ 75%, Review ≈ 10%, rounded to 5 min) shown on the tabs.
-6. Keyboard: ←/→ switch step in a lab stepper and flip cards, `n` next; focus styles visible; aria-labels; honour prefers-reduced-motion in all CSS animations.
-7. Tests for pure logic (resume serialisation, progress %, search filter, recap cards) + boot test still green; update CLAUDE.md. Report ≤15 lines to .superpowers/sdd/phase1/13-features.md.
+# Learning features — CORE ONLY now (renderer.js, styles.css, i18n.js, tests/*, CLAUDE.md). Real-browser verify (Playwright in scratchpad pw/), look at screenshots at 1280 and 390 wide.
+CORE (do now):
+1. Resume: localStorage `pe-resume` {week, tab, lab, step, ts}; restore on load; Overview shows a "Continue: <week> · <tab> · step n" card (hidden if nothing saved). Never touch `pe-v3`, `pe-theme`, `pe-lang`, `pe-cards`.
+2. Progress: small bar per week in the sidebar (checklist ticks + labs opened + Review viewed, simple weighted %), overall % in overview.
+3. Recap ("Remember this"): if `week.recap` (exactly 3 short strings) exists show it at the end of tab ① and top of tab ③; also feed them as extra flashcards (id `${weekId}:r${i}`; existing card ids unchanged). Another agent is adding `recap` to data now; code must work when absent.
+4. Cards-due badge on Interview Prep in the sidebar.
+LATER (do NOT do now): sidebar search, per-tab time chips, extra keyboard shortcuts.
+Tests for pure logic (resume serialisation, progress %, recap cards) + boot test green; update CLAUDE.md; report ≤10 lines to .superpowers/sdd/phase1/13-features.md.

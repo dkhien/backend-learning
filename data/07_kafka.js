@@ -24,12 +24,12 @@ export default {
         "Predict a keyed message's partition and why order holds there",
         "Reproduce the order break caused by adding partitions"
       ],
-      story: "At 2am billing is down and 2,000 payment calls fail. A queue helps, until a fee bug needs yesterday's messages replayed and the queue deleted them. Try the sandbox below.",
+      story: "At 2am billing is down and 2,000 payment calls fail. A queue helps, until a fee bug needs yesterday's messages replayed and the queue deleted them. Try the five diagrams below.",
       intuition: {
         analogy: "A shared ledger. Clerks only add lines at the bottom. Each reader keeps a bookmark, so reading removes nothing and anyone can rewind.",
         breaks: "Old segments are deleted after retention, so you can replay only what is still kept."
       },
-      viz: ["kafka-sandbox"],
+      viz: ["kafka-log", "kafka-partitions", "kafka-keys", "kafka-groups", "kafka-brokers"],
       terms: [
         {
           term: "topic",
@@ -342,21 +342,21 @@ kbin kafka-consumer-groups.sh --bootstrap-server localhost:9092 \\
         },
         {
           type: "Kafka docs",
-          name: "Quickstart",
-          url: "https://kafka.apache.org/quickstart",
-          desc: "Official single-node setup and console tools used here."
-        },
-        {
-          type: "Kafka docs",
           name: "Managing consumer groups",
           url: "https://kafka.apache.org/documentation/#basic_ops_consumer_group",
           desc: "--describe, --members and --reset-offsets with examples."
         },
         {
-          type: "Docker Hub",
-          name: "apache/kafka image",
-          url: "https://hub.docker.com/r/apache/kafka",
-          desc: "Official image: KRaft defaults, environment variables, tags."
+          type: "Visualizer credit",
+          name: "idsulik kafka-concepts-visualizer",
+          url: "https://github.com/idsulik/kafka-concepts-visualizer",
+          desc: "Inspired the live 'what's happening' caption (no code reused)."
+        },
+        {
+          type: "Visualizer credit",
+          name: "martin-mazzini kafka-visualizer",
+          url: "https://github.com/martin-mazzini/kafka-visualizer",
+          desc: "Inspired the lag table and keys on messages."
         }
       ],
       qa: [
@@ -421,12 +421,12 @@ kbin kafka-consumer-groups.sh --bootstrap-server localhost:9092 \\
         "Reproduce loss and duplicates by moving the offset commit",
         "Park poison messages and fix a rebalance loop"
       ],
-      story: "At 2am a broker reboots. Producers used acks=1, so 37 acknowledged transfers vanished, and a restarted consumer applied 200 transfers twice. Try the simulations below.",
+      story: "At 2am a broker reboots. Producers used acks=1, so 37 acknowledged transfers vanished, and a restarted consumer applied 200 transfers twice. Try the three diagrams below.",
       intuition: {
         analogy: "A notary and two assistants copy every contract. A line is official only after the assistants copied it. A receipt before that is worthless.",
         breaks: "Assistants who lag are dropped from the ISR, so 'all' can shrink to the notary alone."
       },
-      viz: ["kafka-journey"],
+      viz: ["kafka-acks", "kafka-commit", "kafka-journey"],
       terms: [
         {
           term: "leader / follower",
@@ -868,10 +868,10 @@ kbin kafka-consumer-groups.sh --bootstrap-server localhost:9092 \\
           desc: "acks, enable.idempotence, delivery.timeout.ms and defaults."
         },
         {
-          type: "Kafka docs",
-          name: "Consumer configs",
-          url: "https://kafka.apache.org/documentation/#consumerconfigs",
-          desc: "max.poll.interval.ms, session.timeout.ms, auto-commit, isolation.level."
+          type: "Visualizer credit",
+          name: "Aiven Kafka visualizer",
+          url: "https://aiven.io/tools/kafka-visualization",
+          desc: "Inspired drawing replica copies per broker."
         },
         {
           type: "Spring Kafka",

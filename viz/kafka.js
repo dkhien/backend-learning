@@ -1,1167 +1,1427 @@
-// ── Kafka simulations (weeks 17–18) ───────────────────────────
-// VIZ["kafka-sandbox"]  progressive stepper: problem → log → partition → key → consumer group → broker.
-// VIZ["kafka-journey"]  journey of one message with fault toggles, concept map, diagnose.
-// Ideas (not code) borrowed and credited in the week refs: live "what's happening" caption
-// (idsulik/kafka-concepts-visualizer); end/committed/lag table, slow consumer, key shown on each
-// message (martin-mazzini/kafka-visualizer); speed selector and replica copies (Aiven / SoftwareMill);
-// step controls with a high-watermark marker (sandeepkv93 distributed-systems-visualizer).
+// ── Kafka visuals (weeks 17–18) ───────────────────────────────
+// Eight focused diagrams, each teaching ONE idea by showing messages move:
+//   kafka-log, kafka-partitions, kafka-keys, kafka-groups, kafka-brokers   (week 17)
+//   kafka-acks, kafka-commit, kafka-journey                                (week 18)
+// One visual language: producers = rounded squares (left), topic = labelled container with one
+// lane per partition holding offset cells, brokers = machine boxes, consumers = circles, consumer
+// groups = coloured dashed enclosures, message tokens coloured by key fly along the arrows.
+// Ideas (not code) credited in the week refs: live "what's happening" caption
+// (idsulik/kafka-concepts-visualizer); end/committed/lag table and keys shown on messages
+// (martin-mazzini/kafka-visualizer); replica copies per broker (Aiven Kafka visualizer).
 ;(function(){
 
-// Toy hash so the arithmetic is visible. Real producers use murmur2(keyBytes) % partitions.
-const KF_HASH = { 'acc-1': 12, 'acc-2': 7, 'acc-3': 5 }
-const KF_KEYS = ['acc-1', 'acc-2', 'acc-3']
-const KF_COL = { 'acc-1': 'blue', 'acc-2': 'green', 'acc-3': 'purple' }
+const NS = 'http://www.w3.org/2000/svg'
+const CW = 30, CH = 30, PITCH = 36
+let UID = 0
 
-const KF_CSS = `<style>
-.kf-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:.35rem 0}
-.kf-box{border:1.5px solid var(--border2);border-radius:8px;padding:.45rem .6rem;background:var(--bg2);font-size:12.5px;min-width:118px;line-height:1.45}
-.kf-box.dead{border-style:dashed;opacity:.65}
-.kf-box.hi{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-bg)}
-.kf-box small,.kf-lane-h small{color:var(--muted);font-size:11px}
-.kf-lane{display:flex;align-items:center;gap:3px;padding:4px 0;border-bottom:1px dashed var(--border);min-height:46px}
-.kf-lane-h{min-width:70px;font-size:11.5px;font-weight:700;color:var(--muted);flex:0 0 auto;line-height:1.25}
-.kf-cell{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;min-width:40px;height:40px;border-radius:6px;border:1.5px solid var(--border2);background:var(--bg3);color:var(--text);font-size:11.5px;font-weight:700;line-height:1.1;flex:0 0 auto}
-.kf-cell small{font-weight:500;font-size:9px;opacity:.8}
-.kf-cell.done{opacity:.4}
-.kf-bm{font-size:10.5px;font-weight:700;padding:1px 4px;border-radius:4px;background:var(--amber-bg);color:var(--amber);border:1px solid var(--amber-lt);flex:0 0 auto;white-space:nowrap}
-.kf-tbl{width:100%;border-collapse:collapse;font-size:12px;margin-top:.5rem}
-.kf-tbl th,.kf-tbl td{border-bottom:1px solid var(--border);padding:3px 6px;text-align:left}
-.kf-tbl th{color:var(--muted);font-weight:700;font-size:11px}
-.kf-panel{border-left:3px solid var(--accent);background:var(--bg2);padding:.5rem .75rem;border-radius:6px;font-size:13px;line-height:1.6;margin-bottom:.5rem}
-.kf-chip-new{border-color:var(--accent);color:var(--accent)}
-.kf-banner{padding:.55rem .8rem;border-radius:8px;font-weight:600;font-size:13px;margin:.5rem 0;border:1.5px solid;line-height:1.55}
-.kf-ok{background:var(--green-bg);color:var(--green);border-color:var(--green-lt)}
-.kf-bad{background:var(--red-bg);color:var(--red);border-color:var(--red-lt)}
-.kf-warn{background:var(--amber-bg);color:var(--amber);border-color:var(--amber-lt)}
-.kf-st{font-size:11.5px;padding:.35rem .5rem;border-radius:6px;border:1.5px solid var(--border2);background:var(--bg2);min-width:86px;text-align:center;line-height:1.35}
-.kf-st.cur{border-color:var(--accent);background:var(--accent-bg);font-weight:700}
-.kf-st.next{border-style:dashed;border-color:var(--accent)}
-.kf-st.past{opacity:.55}
-.kf-lbl{font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:.6rem 0 .2rem}
-.kf-set-l{font-size:12px;font-weight:700;color:var(--muted);min-width:170px}
-.kf-svg{display:block;width:100%;height:auto;max-width:900px}
-.kf-svg g[data-k]{cursor:pointer}
-.kf-svg g[data-k]:focus{outline:none}
-.kf-svg g[data-k]:focus rect{stroke:var(--accent);stroke-width:2.5px}
-.kf-ol{margin:.3rem 0 .3rem 1.2rem;font-size:13px;line-height:1.6}
-</style>`
+// ═════════════════════════════════════════════════════════════
+// Styles (scoped by .kfv, injected once)
+// ═════════════════════════════════════════════════════════════
+const CSS = `
+.kfv .vz-stage{padding:.7rem .6rem}
+.kfv .viz-btn{min-height:40px;padding:8px 14px;font-size:13px}
+.kfv .viz-btn.bad.vz-primary{background:var(--red);border-color:var(--red);color:var(--bg2)}
+.kfv-wrap{position:relative}
+.kfv-box{position:relative;margin:0 auto;max-width:880px}
+.kfv-svg{display:block;width:100%;height:auto;overflow:visible}
+.kfv-over{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.kfv-svg text,.kfv-over text{font-family:inherit;font-size:13px;fill:var(--text)}
+.kfv-svg .b{font-weight:700}
+.kfv-svg .sub{font-size:11px;fill:var(--muted)}
+.kfv-svg .lbl{font-size:10.5px;font-weight:800;fill:var(--muted);letter-spacing:.06em}
+.kfv-svg .note{font-size:11.5px;font-weight:700;fill:var(--accent)}
+.kfv-svg .warn{font-size:12px;font-weight:700;fill:var(--amber)}
+.kfv-svg .bad{font-size:12px;font-weight:700;fill:var(--red)}
+.kfv-svg .good{font-size:12px;font-weight:700;fill:var(--green)}
+.kfv-svg [data-t]{cursor:pointer}
+.kfv-svg [data-t]:hover>rect:not(.kfv-hit):not(.kfv-sq),.kfv-svg [data-t]:hover>circle{stroke:var(--accent)}
+.kfv-hit{fill:transparent;stroke:none}
+.kfv-shape{fill:var(--bg2);stroke:var(--border2);stroke-width:1.5;filter:drop-shadow(0 1px 2px rgba(0,0,0,.10))}
+.kfv-prod>rect{fill:var(--bg2);stroke:var(--accent);stroke-width:1.8;filter:drop-shadow(0 1px 3px rgba(0,0,0,.12))}
+.kfv-topic>rect{fill:var(--bg3);stroke:var(--border2);stroke-width:1.2}
+.kfv-slot{fill:none;stroke:var(--border2);stroke-dasharray:3 3}
+.kfv-svg .kfv-ofs{font-size:10px;fill:var(--hint)}
+.kfv-cell rect{stroke-width:1.5}
+.kfv-svg .kfv-cell text{font-size:11px;font-weight:700}
+.k-N rect,.k-N circle{fill:var(--teal-bg);stroke:var(--teal)} .kfv-svg .k-N text{fill:var(--teal)}
+.k-A rect,.k-A circle{fill:var(--blue-bg);stroke:var(--blue)} .kfv-svg .k-A text{fill:var(--blue)}
+.k-B rect,.k-B circle{fill:var(--green-bg);stroke:var(--green)} .kfv-svg .k-B text{fill:var(--green)}
+.k-C rect,.k-C circle{fill:var(--purple-bg);stroke:var(--purple)} .kfv-svg .k-C text{fill:var(--purple)}
+.k-X rect,.k-X circle{fill:var(--red-bg);stroke:var(--red)} .kfv-svg .k-X text{fill:var(--red)}
+.kfv-cell.read{opacity:.35}
+.kfv-cell.wait rect{stroke-dasharray:4 3}
+.kfv-cell.lost rect{fill:none;stroke:var(--red);stroke-dasharray:4 3}
+.kfv-tok circle{stroke:var(--bg2);stroke-width:2;filter:drop-shadow(0 2px 3px rgba(0,0,0,.28))}
+.kfv-over .kfv-tok text{font-size:10.5px;font-weight:800;fill:var(--bg2)}
+.kfv-tok.k-N circle{fill:var(--teal)} .kfv-tok.k-A circle{fill:var(--blue)} .kfv-tok.k-B circle{fill:var(--green)}
+.kfv-tok.k-C circle{fill:var(--purple)} .kfv-tok.k-X circle{fill:var(--red)} .kfv-tok.k-ok circle{fill:var(--green)}
+.kfv-cons>circle{fill:var(--bg2);stroke:var(--text);stroke-width:2;filter:drop-shadow(0 1px 3px rgba(0,0,0,.12))}
+.kfv-cons.g-a>circle{stroke:var(--teal)} .kfv-cons.g-b>circle{stroke:var(--amber)}
+.kfv-cons.down>circle{stroke:var(--red);stroke-dasharray:4 3}
+.kfv-cons.idle>circle{stroke-dasharray:4 3;opacity:.7}
+.kfv-cons.dead{opacity:.4}
+.kfv-grp>rect{stroke-width:1.6;stroke-dasharray:7 5}
+.kfv-grp.g-a>rect{fill:var(--teal-bg);stroke:var(--teal)} .kfv-grp.g-b>rect{fill:var(--amber-bg);stroke:var(--amber)}
+.kfv-svg .t-a{fill:var(--teal)} .kfv-svg .t-b{fill:var(--amber)}
+.kfv-mark line{stroke-width:2}
+.kfv-mark.g-a line{stroke:var(--teal)} .kfv-mark.g-a path{fill:var(--teal)} .kfv-svg .kfv-mark.g-a text{fill:var(--teal)}
+.kfv-mark.g-b line{stroke:var(--amber)} .kfv-mark.g-b path{fill:var(--amber)} .kfv-svg .kfv-mark.g-b text{fill:var(--amber)}
+.kfv-mark.g-c line{stroke:var(--accent)} .kfv-mark.g-c path{fill:var(--accent)} .kfv-svg .kfv-mark.g-c text{fill:var(--accent)}
+.kfv-svg .kfv-mark text{font-size:10.5px;font-weight:800}
+.kfv-ar{fill:none;stroke:var(--hint);stroke-width:1.6}
+.kfv-ar.c-a{stroke:var(--teal)} .kfv-ar.c-b{stroke:var(--amber)} .kfv-ar.c-r{stroke:var(--red)} .kfv-ar.c-k{stroke:var(--accent)} .kfv-ar.c-g{stroke:var(--green)}
+.kfv-ar.dash{stroke-dasharray:5 4}
+.kfv-mk-n{fill:var(--hint)} .kfv-mk-a{fill:var(--teal)} .kfv-mk-b{fill:var(--amber)} .kfv-mk-r{fill:var(--red)} .kfv-mk-k{fill:var(--accent)} .kfv-mk-g{fill:var(--green)}
+.kfv-brk>rect.body{fill:var(--bg2);stroke:var(--border2);stroke-width:1.5;filter:drop-shadow(0 1px 3px rgba(0,0,0,.10))}
+.kfv-brk .hd{fill:var(--bg4)}
+.kfv-dot{fill:var(--green)} .kfv-dot.off{fill:var(--red)}
+.kfv-dead{opacity:.42}
+.kfv-pill>rect:not(.kfv-sq){stroke-width:1.6}
+.kfv-pill.lead>rect:not(.kfv-sq){fill:var(--amber-bg);stroke:var(--amber)}
+.kfv-pill.fol>rect:not(.kfv-sq){fill:var(--bg2);stroke:var(--border2);stroke-dasharray:4 3}
+.kfv-pill.fol{opacity:.75}
+.kfv-sq{fill:var(--amber);stroke:none} .kfv-pill.fol .kfv-sq{fill:var(--hint)}
+.kfv-hw line{stroke:var(--accent);stroke-width:2.2;stroke-dasharray:6 4}
+.kfv-hw rect{fill:var(--accent)}
+.kfv-svg .kfv-hw text{fill:var(--bg2);font-size:10.5px;font-weight:800}
+.kfv-comm{fill:var(--green-bg)}
+.kfv-db>rect{fill:var(--bg2);stroke:var(--border2);stroke-width:1.5}
+.kfv-row rect{stroke-width:1.2}
+.kfv-row.ok rect{fill:var(--green-bg);stroke:var(--green-lt)} .kfv-svg .kfv-row.ok text{fill:var(--green)}
+.kfv-row.dup rect{fill:var(--amber-bg);stroke:var(--amber-lt)} .kfv-svg .kfv-row.dup text{fill:var(--amber)}
+.kfv-row.miss rect{fill:var(--red-bg);stroke:var(--red-lt)} .kfv-svg .kfv-row.miss text{fill:var(--red)}
+.kfv-svg .kfv-row text{font-size:11.5px;font-weight:700}
+.kfv-chip rect{fill:var(--bg2);stroke:var(--border2)} .kfv-svg .kfv-chip text{font-size:11px;font-weight:700}
+.kfv-on :is(rect,circle,line):not(.kfv-hit):not(.kfv-slot):not(.hd):not(.kfv-sq){stroke:var(--accent)!important;stroke-width:3!important}
+.kfv-on{animation:kfv-loop 1.4s ease-in-out infinite}
+.kfv-sus :is(rect,circle,line,path):not(.kfv-hit):not(.kfv-slot):not(.hd):not(.kfv-sq){stroke:var(--red)!important;stroke-width:3!important}
+.kfv-sus{animation:kfv-redloop 1.4s ease-in-out infinite}
+.kfv-pop{transform-box:fill-box;transform-origin:center;animation:kfv-pop .45s cubic-bezier(.3,1.5,.5,1)}
+@keyframes kfv-pop{from{transform:scale(.3);opacity:0}to{transform:scale(1);opacity:1}}
+.kfv-glow{animation:kfv-glow 1.2s ease-out}
+@keyframes kfv-glow{0%,100%{filter:none}25%{filter:drop-shadow(0 0 7px var(--amber))}}
+.kfv-shim{animation:kfv-shim .4s ease-in-out 4 alternate}
+@keyframes kfv-shim{to{opacity:.3}}
+@keyframes kfv-loop{0%,100%{filter:drop-shadow(0 0 0 transparent)}50%{filter:drop-shadow(0 0 6px var(--accent))}}
+@keyframes kfv-redloop{0%,100%{filter:drop-shadow(0 0 0 transparent)}50%{filter:drop-shadow(0 0 6px var(--red))}}
+.kfv-shake{transform-box:fill-box;animation:kfv-shake .35s 2}
+@keyframes kfv-shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+.kfv-bub{position:absolute;z-index:6;max-width:250px;padding:.5rem 1.8rem .55rem .75rem;border-radius:9px;background:var(--text);color:var(--bg2);font-size:12.5px;line-height:1.45;box-shadow:0 6px 18px rgba(0,0,0,.22);animation:kfv-in .2s ease-out}
+.kfv-bub b{color:inherit}
+.kfv-bub::after{content:"";position:absolute;left:var(--ax,50%);bottom:-6px;margin-left:-6px;border:6px solid transparent;border-bottom:0;border-top-color:var(--text)}
+.kfv-bub.below::after{bottom:auto;top:-6px;border:6px solid transparent;border-top:0;border-bottom-color:var(--text)}
+.kfv-bx{position:absolute;right:3px;top:1px;background:none;border:0;color:inherit;font-size:17px;line-height:1;cursor:pointer;min-width:26px;min-height:26px;opacity:.75;font-family:inherit}
+@keyframes kfv-in{from{opacity:0;transform:translateY(4px)}}
+.kfv-pred{margin:.7rem 0 0;padding:.65rem .8rem;border-radius:var(--radius);border:1.5px dashed var(--accent);background:var(--accent-bg);animation:kfv-in .25s}
+.kfv-pq{font-size:14px;line-height:1.5;margin-bottom:.5rem;color:var(--text)}
+.kfv-po{display:flex;flex-wrap:wrap;gap:8px}
+.kfv .viz-btn.kfv-opt{background:var(--bg2);color:var(--text);border-color:var(--border2);font-weight:600;text-align:left}
+.kfv .viz-btn.kfv-opt:hover{border-color:var(--accent);background:var(--bg2);color:var(--accent)}
+.kfv-opt::before{content:"○ ";color:var(--accent)}
+.kfv-ban{margin:.7rem 0 0;padding:.6rem .85rem;border-radius:var(--radius);border:1.5px solid;font-size:13.5px;line-height:1.5;color:var(--text);animation:kfv-in .25s}
+.kfv-ban.ok{background:var(--green-bg);border-color:var(--green-lt)}
+.kfv-ban.warn{background:var(--amber-bg);border-color:var(--amber-lt)}
+.kfv-ban.bad{background:var(--red-bg);border-color:var(--red-lt)}
+.kfv-ban .you{display:block;font-size:12.5px;color:var(--muted);margin-top:3px;font-weight:600}
+.kfv-score{position:absolute;right:8px;top:6px;z-index:3;font-size:11.5px;font-weight:700;padding:2px 9px;border-radius:999px;background:var(--bg3);color:var(--muted);border:1px solid var(--border2)}
+.kfv-hint{display:none;font-size:11px;color:var(--hint);text-align:center;margin-top:4px}
+.kfv-under:empty{display:none}
+.kfv-under{margin-top:.6rem}
+.kfv-acts{display:inline-flex;flex-wrap:wrap;gap:6px}
+.kfv-acts.busy{opacity:.55;pointer-events:none}
+.kfv-cmp{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kfv-cp{border:1.5px solid var(--border2);border-radius:10px;padding:.5rem .7rem;background:var(--bg2)}
+.kfv-cp.win{border-color:var(--green-lt)}
+.kfv-cp.lose{border-color:var(--red-lt)}
+.kfv-cp h5{margin:0;font-size:13px;color:var(--text)}
+.kfv-cp p{margin:0 0 .4rem;font-size:12px;color:var(--muted)}
+.kfv-mini{display:flex;gap:5px;align-items:center;flex-wrap:wrap;min-height:28px}
+.kfv-mc{display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:26px;padding:0 4px;border-radius:6px;font-size:11px;font-weight:700;border:1.5px solid var(--teal);background:var(--teal-bg);color:var(--teal)}
+.kfv-mc.gone{border-style:dashed;border-color:var(--border2);background:none;color:var(--hint);text-decoration:line-through}
+.kfv-mc.k-A{border-color:var(--blue);background:var(--blue-bg);color:var(--blue)}
+.kfv-mc.k-B{border-color:var(--green);background:var(--green-bg);color:var(--green)}
+.kfv-mc.k-C{border-color:var(--purple);background:var(--purple-bg);color:var(--purple)}
+.kfv-mk{font-size:11px;font-weight:800;color:var(--accent)}
+.kfv-res{font-weight:700;font-size:13px}
+.kfv-res.ok{color:var(--green)} .kfv-res.bad{color:var(--red)}
+.kfv-tbl{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--bg2);border:1px solid var(--border);border-radius:8px}
+.kfv-tbl th,.kfv-tbl td{padding:5px 8px;border-bottom:1px solid var(--border);text-align:left}
+.kfv-tbl th{font-size:11px;color:var(--muted)}
+.kfv-tbl .z{color:var(--green);font-weight:700} .kfv-tbl .n{color:var(--amber);font-weight:700}
+@media(max-width:640px){.kfv-hint{display:block}}
+@media(max-width:520px){.kfv-cmp{grid-template-columns:1fr}}
+@media (prefers-reduced-motion: reduce){.kfv-pop,.kfv-glow,.kfv-shim,.kfv-on,.kfv-sus,.kfv-bub,.kfv-ban,.kfv-pred,.kfv-shake{animation:none}}
+`
+function kfCss(){
+  if (typeof document === 'undefined' || !document.getElementById || document.getElementById('kfv-css')) return
+  const s = document.createElement('style'); s.id = 'kfv-css'; s.textContent = CSS
+  ;(document.head || document.body).appendChild(s)
+}
 
-function kfKeyStyle(k){ if (!k) return ''; const c = KF_COL[k]; return `border-color:var(--${c});background:var(--${c}-bg);color:var(--${c})` }
-function kfBtn(k, label, o){
+// i18n: kfI18n('kf1_', { key: [en, vi] }) keeps EN/VI key sets identical by construction.
+function kfI18n(prefix, obj){
+  const en = {}, vi = {}
+  Object.keys(obj).forEach(k => { en[prefix + k] = obj[k][0]; vi[prefix + k] = obj[k][1] })
+  vzI18n(en, vi)
+}
+
+// ═════════════════════════════════════════════════════════════
+// Shared drawing helpers (SVG strings)
+// ═════════════════════════════════════════════════════════════
+const cx0 = (x, lw) => x + (lw == null ? 34 : lw)
+const cellC = (x, y, i, lw) => [cx0(x, lw) + i * PITCH + CW / 2, y + CH / 2]
+const tx = (x, y, s, cls, anchor, extra) => `<text x="${x}" y="${y}"${cls ? ` class="${cls}"` : ''}${anchor ? ` text-anchor="${anchor}"` : ''}${extra || ''}>${s}</text>`
+
+function defs(uid){
+  return `<defs>${['n', 'a', 'b', 'r', 'k', 'g'].map(c => `<marker id="${uid}-${c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="kfv-mk-${c}"/></marker>`).join('')}</defs>`
+}
+function arrow(uid, x1, y1, x2, y2, c, dash){
+  c = c || 'n'
+  return `<line class="kfv-ar c-${c}${dash ? ' dash' : ''}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#${uid}-${c})"/>`
+}
+function curve(uid, d, c, dash, extra){
+  c = c || 'n'
+  return `<path class="kfv-ar c-${c}${dash ? ' dash' : ''}" d="${d}" marker-end="url(#${uid}-${c})"${extra || ''}/>`
+}
+function prod(x, y, w, h, name, sub, extra){
+  const cx = x + w / 2, cy = y + h / 2
+  return `<g class="kfv-prod" data-t="producer"${extra || ''}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12"/>${tx(cx, cy + (sub ? -1 : 5), name, 'b', 'middle')}${sub ? tx(cx, cy + 14, sub, 'sub', 'middle') : ''}</g>`
+}
+function cons(cx, cy, r, name, o){
   o = o || {}
-  return `<button class="viz-btn${o.on ? ' on' : ''}${o.bad ? ' bad' : ''}${o.ok ? ' viz-btn-ok' : ''}" data-k="${k}"` +
-    (o.a !== undefined ? ` data-a="${o.a}"` : '') + (o.dis ? ' disabled' : '') +
-    (o.pressed !== undefined ? ` aria-pressed="${o.pressed ? 'true' : 'false'}"` : '') + `>${label}</button>`
+  return `<g class="kfv-cons${o.cls ? ' ' + o.cls : ''}" data-t="${o.t || 'consumer'}"${o.id ? ` data-id="${o.id}"` : ''}><circle cx="${cx}" cy="${cy}" r="${r}"/>${tx(cx, cy + 4.5, name, 'b', 'middle', o.small ? ' style="font-size:11.5px"' : '')}${o.sub ? tx(cx, cy + r + 15, o.sub, o.subCls || 'sub', 'middle') : ''}</g>`
 }
-// One delegated listener for buttons and keyboard-focusable SVG nodes.
-function kfBind(el, fn){
-  el.addEventListener('click', ev => {
-    const tg = ev.target
-    const b = tg && tg.closest ? tg.closest('[data-k],[data-vz],[data-speed]') : null
-    if (!b || b.disabled) return
-    fn(b.getAttribute('data-k'), b.getAttribute('data-a'), b.getAttribute('data-vz'), b.getAttribute('data-speed'), b)
-  })
-  el.addEventListener('keydown', ev => {
-    if (ev.key !== 'Enter' && ev.key !== ' ') return
-    const tg = ev.target
-    if (!tg || !tg.getAttribute || tg.tagName === 'BUTTON') return
-    const k = tg.getAttribute('data-k')
-    if (!k) return
-    ev.preventDefault()
-    fn(k, tg.getAttribute('data-a'), null, null, tg)
-  })
+function topic(x, y, w, h, label, t){
+  return `<g class="kfv-topic" data-t="${t || 'topic'}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12"/>${tx(x + 12, y + 18, label, 'lbl')}</g>`
 }
-// Play / pause / speed wrapper around vzTick.
-function kfPlayer(el, stepFn, isDone){
-  let timer = null, speed = 'normal'
-  const P = {
-    playing(){ return timer !== null },
-    label(){ const b = el.querySelector('[data-vz="play"]'); if (b) b.textContent = timer !== null ? t('vz_pause') : t('vz_play') },
-    stop(){ if (timer !== null) { clearInterval(timer); timer = null } P.label() },
-    start(){
-      if (timer !== null) clearInterval(timer)
-      timer = vzTick(el, () => { if (isDone()) { P.stop(); return } stepFn() }, vzSpeedMs(1100, speed))
-      P.label()
-    },
-    toggle(){ if (timer !== null) P.stop(); else P.start() },
-    setSpeed(s, b){
-      speed = s
-      el.querySelectorAll('[data-speed]').forEach(x => x.classList.toggle('on', x === b))
-      if (timer !== null) P.start()
-    },
+function group(x, y, w, h, label, g, o){
+  o = o || {}
+  return `<g class="kfv-grp g-${g}${o.cls ? ' ' + o.cls : ''}" data-t="group"${o.id ? ` data-id="${o.id}"` : ''}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14"/>${tx(x + 12, y + 18, label, 'lbl t-' + g)}</g>`
+}
+function broker(x, y, w, h, name, dead, o){
+  o = o || {}
+  return `<g class="kfv-brk${dead ? ' kfv-dead' : ''}" data-t="broker"${o.id ? ` data-id="${o.id}"` : ''}${o.st ? ` data-st="${o.st}"` : ''}><rect class="body" x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/><path class="hd" d="M${x + 1},${y + 25} V${y + 10} a9,9 0 0 1 9,-9 H${x + w - 10} a9,9 0 0 1 9,9 V${y + 25} z"/>${tx(x + 12, y + 17, name, 'b', '', ' style="font-size:12px"')}<circle class="kfv-dot${dead ? ' off' : ''}" cx="${x + w - 14}" cy="${y + 13}" r="4.5"/></g>`
+}
+// One partition lane: label, offset cells (empty slots dashed), offsets under, bookmarks as flags.
+function lane(x, y, o){
+  const lw = o.lw == null ? 34 : o.lw, n = o.n, cells = o.cells || []
+  let s = `<g class="kfv-lane${o.cls ? ' ' + o.cls : ''}"${o.t ? ` data-t="${o.t}"` : ''}${o.id ? ` data-id="${o.id}"` : ''}>`
+  s += `<rect class="kfv-hit" x="${x - 4}" y="${y - 6}" width="${lw + n * PITCH + 4}" height="${CH + 12}" rx="8"/>`
+  if (o.label) s += tx(x, y + CH / 2 + (o.sub ? 0 : 5), o.label, 'b')
+  if (o.sub) s += tx(x, y + CH / 2 + 13, o.sub, 'sub')
+  for (let i = 0; i < n; i++) {
+    const c = cells[i], X = cx0(x, lw) + i * PITCH
+    if (c) {
+      s += `<g class="kfv-cell k-${c.k}${c.cls ? ' ' + c.cls : ''}${c.pop ? ' kfv-pop' : ''}"><rect x="${X}" y="${y}" width="${CW}" height="${CH}" rx="6"/>${tx(X + CW / 2, y + CH / 2 + 4, c.txt, '', 'middle')}</g>`
+      c.pop = false
+    } else s += `<rect class="kfv-slot" x="${X + 1}" y="${y + 1}" width="${CW - 2}" height="${CH - 2}" rx="6"/>`
+    if (o.ofs !== false) s += tx(X + CW / 2, y + CH + 12, i, 'kfv-ofs', 'middle')
   }
-  return P
+  for (const m of (o.marks || [])) {
+    const X = cx0(x, lw) + m.at * PITCH - 3
+    const cls = `kfv-mark g-${m.g}${m.glow ? ' kfv-glow' : ''}`
+    if (m.side === 'bot') s += `<g class="${cls}" data-t="${m.t || 'bookmark'}"><line x1="${X}" y1="${y - 2}" x2="${X}" y2="${y + CH + 14}"/><path d="M${X},${y + CH + 5} l11,5 l-11,5 z"/>${m.txt ? tx(X + 14, y + CH + 14, m.txt) : ''}</g>`
+    else s += `<g class="${cls}" data-t="${m.t || 'bookmark'}"><line x1="${X}" y1="${y - 15}" x2="${X}" y2="${y + CH + 2}"/><path d="M${X},${y - 16} l11,5 l-11,5 z"/>${m.txt ? tx(X + 14, y - 7, m.txt) : ''}</g>`
+  }
+  return s + '</g>'
 }
+const mc = (txt, cls) => `<span class="kfv-mc${cls ? ' ' + cls : ''}">${txt}</span>`
+const assign3 = n => n <= 0 ? [-1, -1, -1] : n === 1 ? [0, 0, 0] : n === 2 ? [0, 0, 1] : [0, 1, 2]
 
 // ═════════════════════════════════════════════════════════════
-// VIZ["kafka-sandbox"]
+// Lesson engine: shell, phases, buttons, tokens, bubbles, predictions, autoplay
 // ═════════════════════════════════════════════════════════════
-const KF_LEVEL_TERMS = [
-  ['sync', 'buffer'],
-  ['producer', 'topic', 'message', 'offset', 'replay'],
-  ['partition'],
-  ['key'],
-  ['consumer', 'group', 'rebalance', 'lag'],
-  ['broker', 'cluster'],
-]
-
-VIZ["kafka-sandbox"] = function(el){
-  const MAX = 6, SHOW = 12
-  let S = fresh(1), cap = ''
-
-  function fresh(level){
-    const parts = level >= 3 ? 3 : 1
-    return {
-      level, parts, seq: 0, rr: 0, key: level >= 5 ? 'none' : 'acc-1', stopped: false, ok: 0, fail: 0,
-      logs: Array.from({ length: parts }, () => []),
-      commA: new Array(parts).fill(0), commB: new Array(parts).fill(0),
-      cons: [{ id: 1, active: true, slow: false, skip: 0, rr: 0 }],
-      groupB: false, bRr: 0, rebal: 0, brokers: [true, true, true],
-    }
-  }
-  const leaderOf = p => p % 3
-  const online = p => S.level < 6 || S.brokers[leaderOf(p)]
-  const lagA = () => S.logs.reduce((n, l, p) => n + l.length - S.commA[p], 0)
-  function owners(){
-    const act = S.cons.filter(c => c.active)
-    const o = []
-    for (let p = 0; p < S.parts; p++) o.push(act.length ? act[p % act.length].id : null)
-    return o
-  }
-  function levelCap(){ return t('kafka_sb_cap_level', { n: S.level, name: t('kafka_sb_l' + S.level + '_name') }) }
-
-  function send(){
-    if (S.level === 1) {
-      if (S.stopped) { S.fail++; cap = t('kafka_sb_cap_l1_fail', { n: S.fail }) }
-      else { S.ok++; cap = t('kafka_sb_cap_l1_ok') }
-      return true
-    }
-    if (S.logs.some(l => l.length >= 40)) { cap = t('kafka_sb_cap_full'); return false }
-    const key = S.level >= 4 && S.key !== 'none' ? S.key : null
-    let p, how = ''
-    if (S.parts === 1) p = 0
-    else if (key) { p = KF_HASH[key] % S.parts; how = t('kafka_sb_cap_hash', { key, h: KF_HASH[key], n: S.parts, p }) }
-    else { p = S.rr % S.parts; S.rr++; how = t('kafka_sb_cap_nokey', { p }) }
-    if (!online(p)) { cap = t('kafka_sb_cap_send_down', { p, b: leaderOf(p) + 1 }); return false }
-    S.seq++
-    S.logs[p].push({ k: key, n: S.seq })
-    cap = t('kafka_sb_cap_sent', { n: S.seq, p, o: S.logs[p].length - 1 }) + (how ? ' ' + how : '')
-    return true
-  }
-
-  function tick(){
-    if (S.level === 1) { cap = t('kafka_sb_cap_l1_step'); return }
-    let done = 0, blocked = 0, skipped = 0
-    const rebalancing = S.rebal > 0
-    if (rebalancing) S.rebal--
-    else if (!(S.level < 5 && S.stopped)) {
-      const own = owners()
-      S.cons.forEach(c => {
-        if (!c.active) return
-        const mine = []
-        own.forEach((id, p) => { if (id === c.id) mine.push(p) })
-        if (!mine.length) return
-        if (c.slow) { c.skip = (c.skip + 1) % 3; if (c.skip !== 1) { skipped++; return } }
-        for (let k = 0; k < mine.length; k++) {
-          const p = mine[(c.rr + k) % mine.length]
-          if (S.commA[p] < S.logs[p].length) {
-            if (!online(p)) { blocked++; continue }
-            S.commA[p]++; c.rr = (c.rr + k + 1) % mine.length; done++; break
-          }
+function kfUI(el, o){
+  kfCss()
+  const uid = 'kfv' + (++UID)
+  el.innerHTML = `<div class="kfv">${vzShell(o.title, `<div class="kfv-score" hidden></div><div class="kfv-wrap"><div class="kfv-box" style="min-width:${o.minW || 520}px"><div class="kfv-main"></div><svg class="kfv-over" viewBox="0 0 ${o.w} ${o.h}" aria-hidden="true"></svg><div class="kfv-bub" hidden role="status"></div></div></div><div class="kfv-hint">${t('kfv_swipe')}</div><div class="kfv-under"></div>`, o.goal)}</div>`
+  const q = s => el.querySelector(s)
+  const stage = q('.vz-stage')
+  if (stage && stage.insertAdjacentHTML) stage.insertAdjacentHTML('afterend',
+    `<div class="kfv-ban" hidden aria-live="polite"></div><div class="kfv-pred" hidden></div><div class="vz-controls"><span class="kfv-acts"></span><button class="viz-btn viz-btn-reset" data-vz="reset">${t('vz_reset')}</button></div>`)
+  const fast = vzReducedMotion()
+  const U = {
+    uid, el, q, gen: 0, busy: false, score: [0, 0], _next: '', ph: null, PH: {},
+    draw(inner){ const m = q('.kfv-main'); if (m) m.innerHTML = `<svg class="kfv-svg" viewBox="0 0 ${o.w} ${o.h}" role="img" aria-label="${vzEsc(o.title)}">${defs(uid)}${inner}</svg>` },
+    under(html){ const u = q('.kfv-under'); if (u) u.innerHTML = html || '' },
+    steps(i){ vzSteps(el, o.steps.map(k => t(k)), i) },
+    next(html){ U._next = html; if (el.__vzAuto && el.__vzAuto.running()) return; vzNext(el, html) },
+    cap(html){ vzCaption(el, html) },
+    acts(list){
+      const a = q('.kfv-acts'); if (!a) return
+      a.innerHTML = list.map(([k, label, f]) => `<button class="viz-btn${(f || '').includes('x') ? ' bad' : ''}" data-k="${k}"${(f || '').includes('d') ? ' disabled' : ''}>${label}</button>`).join('')
+      const p = list.find(x => (x[2] || '').includes('p'))
+      vzPrimary(el, p ? a.querySelector(`[data-k="${p[0]}"]`) : null)
+    },
+    // Phase table entry: { s: stepIdx, a: [[key, label, flags 'p'rimary 'x'bad 'd'isabled]], n?: NEXT html }
+    go(id){
+      U.ph = id
+      const p = U.PH[id]
+      U.steps(p.s)
+      const a = (typeof p.a === 'function' ? p.a() : p.a) || []
+      U.acts(a)
+      const pr = a.find(x => (x[2] || '').includes('p'))
+      U.next(p.n ? (typeof p.n === 'function' ? p.n() : p.n) : !pr ? t('kfv_done') : t((pr[2] || '').includes('x') ? 'kfv_click_brk' : 'kfv_click', { b: pr[1] }))
+    },
+    banner(kind, html, you){
+      const b = q('.kfv-ban'); if (!b) return
+      if (!kind) { b.setAttribute('hidden', ''); b.innerHTML = ''; return }
+      b.className = 'kfv-ban ' + kind
+      b.innerHTML = `${{ ok: '✅', warn: '⚠️', bad: '❌' }[kind]} ${html}${you ? `<span class="you">${you}</span>` : ''}`
+      b.removeAttribute('hidden')
+    },
+    glow(sel){ el.querySelectorAll('.kfv-main ' + sel).forEach(n => { n.classList.remove('kfv-glow'); n.classList.add('kfv-glow') }) },
+    hideBub(){ const b = q('.kfv-bub'); if (b) b.setAttribute('hidden', '') },
+    bubble(term, node){
+      const box = q('.kfv-box'), b = q('.kfv-bub')
+      if (!box || !b || !box.getBoundingClientRect) return
+      node = node || box.querySelector(`.kfv-main [data-t="${term}"]`)
+      if (!node || !node.getBoundingClientRect) return
+      b.innerHTML = `<button class="kfv-bx" aria-label="${vzEsc(t('kfv_close'))}">×</button>${t('kfv_t_' + term)}`
+      b.removeAttribute('hidden')
+      const st = q('.vz-stage')
+      let br = box.getBoundingClientRect(), nr = node.getBoundingClientRect()
+      if (st && st.scrollWidth > st.clientWidth + 2) {   // narrow screen: bring the anchor into view
+        const sr = st.getBoundingClientRect()
+        st.scrollLeft += (nr.left + nr.width / 2) - (sr.left + sr.width / 2)
+        br = box.getBoundingClientRect(); nr = node.getBoundingClientRect()
+      }
+      const sr2 = st ? st.getBoundingClientRect() : br
+      const lo = Math.max(0, sr2.left - br.left) + 4, hi = Math.min(br.width, sr2.right - br.left) - 4
+      const bw = b.offsetWidth, bh = b.offsetHeight
+      const mid = nr.left - br.left + nr.width / 2
+      let x = Math.max(lo, Math.min(mid - bw / 2, hi - bw))
+      let y = nr.top - br.top - bh - 9, below = false
+      if (y < 2) { y = nr.bottom - br.top + 9; below = true }
+      b.style.left = x + 'px'; b.style.top = y + 'px'
+      b.classList.toggle('below', below)
+      b.style.setProperty('--ax', Math.max(12, Math.min(bw - 12, mid - x)) + 'px')
+    },
+    wait(ms){ const g = U.gen; return new Promise(res => setTimeout(() => { if (g === U.gen) res() }, fast ? 20 : ms)) },
+    // A message token travels along pts (SVG user units) in the overlay; redraws never interrupt it.
+    fly(pts, k, txt, ms){
+      const g = U.gen
+      ms = ms || 600
+      return new Promise(res => {
+        const done = () => { if (g === U.gen) res() }
+        const svg = q('.kfv-over')
+        if (fast || !svg || !svg.appendChild || !document.createElementNS) { setTimeout(done, 20); return }
+        const tok = document.createElementNS(NS, 'g')
+        tok.setAttribute('class', 'kfv-tok k-' + k)
+        tok.innerHTML = `<circle r="13"/><text y="4" text-anchor="middle">${txt}</text>`
+        const L = [0]
+        for (let i = 1; i < pts.length; i++) L.push(L[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]))
+        const tot = L[L.length - 1] || 1
+        tok.style.transform = `translate(${pts[0][0]}px,${pts[0][1]}px)`
+        svg.appendChild(tok)
+        if (tok.animate) tok.animate(pts.map((p, i) => ({ transform: `translate(${p[0]}px,${p[1]}px)`, offset: pts.length > 1 ? L[i] / tot : 0 })), { duration: ms, easing: 'ease-in-out', fill: 'forwards' })
+        setTimeout(() => { tok.remove(); done() }, ms)
+      })
+    },
+    showScore(){
+      const s = q('.kfv-score'); if (!s) return
+      if (!U.score[1]) { s.setAttribute('hidden', ''); return }
+      s.textContent = t('kfv_score', { ok: U.score[0], n: U.score[1] }); s.removeAttribute('hidden')
+    },
+    // Predict-before-click: resolves with true/false once the learner picks.
+    ask(question, opts, correct){
+      return new Promise(res => {
+        const p = q('.kfv-pred'), a = q('.kfv-acts')
+        if (!p) { res(true); return }
+        if (a) a.setAttribute('hidden', '')
+        vzPrimary(el, null)
+        p.innerHTML = `<div class="kfv-pq">🤔 <b>${t('kfv_predict')}</b> ${question}</div><div class="kfv-po">${opts.map((x, i) => `<button class="viz-btn kfv-opt" data-p="${i}">${x}</button>`).join('')}</div>`
+        p.removeAttribute('hidden')
+        U.next(t('kfv_pick'))
+        U._pick = i => {
+          U._pick = null
+          p.setAttribute('hidden', ''); if (a) a.removeAttribute('hidden')
+          const ok = i === correct
+          U.score[1]++; if (ok) U.score[0]++
+          U.showScore()
+          U._you = ok ? t('kfv_right') : t('kfv_wrong', { a: opts[correct] })
+          U.next(t('kfv_watch'))
+          res(ok)
         }
       })
-    }
-    if (S.groupB) {
-      for (let k = 0; k < S.parts; k++) {
-        const p = (S.bRr + k) % S.parts
-        if (S.commB[p] < S.logs[p].length && online(p)) { S.commB[p]++; S.bRr = (p + 1) % S.parts; done++; break }
-      }
-    }
-    const lag = lagA()
-    if (rebalancing) cap = t(S.rebal > 0 ? 'kafka_sb_cap_rebal_wait' : 'kafka_sb_cap_rebal_done', { lag })
-    else if (done) cap = t('kafka_sb_cap_step', { n: done, lag })
-    else if (S.level < 5 && S.stopped) cap = t('kafka_sb_cap_stopped', { lag })
-    else if (blocked) cap = t('kafka_sb_cap_blocked', { lag })
-    else if (lag) cap = t('kafka_sb_cap_waiting', { lag })
-    else cap = t('kafka_sb_cap_idle')
-    if (skipped && !rebalancing) cap += ' ' + t('kafka_sb_cap_slowskip')
+    },
+    verdict(kind, html){ U.banner(kind, html, U._you); U._you = '' },
+    fire(k){
+      if (U.busy || !o.on) return
+      U.busy = true
+      U.hideBub(); U.banner('')
+      const a = q('.kfv-acts'); if (a) a.classList.add('busy')
+      const g = U.gen
+      Promise.resolve().then(() => o.on(k)).catch(e => { console.error(e) }).then(() => {
+        if (g !== U.gen) return
+        U.busy = false
+        const a2 = q('.kfv-acts'); if (a2) a2.classList.remove('busy')
+      })
+    },
+    reset(){
+      U.gen++; U.busy = false; U._pick = null; U._you = ''
+      const a = q('.kfv-acts'); if (a) { a.classList.remove('busy'); a.removeAttribute('hidden') }
+      const p = q('.kfv-pred'); if (p) p.setAttribute('hidden', '')
+      const ov = q('.kfv-over'); if (ov) ov.innerHTML = ''
+      U.banner(''); U.hideBub(); U.under('')
+      U.score = [0, 0]; U.showScore()
+      if (o.reset) o.reset()
+    },
+    // Autoplay the happy path: list of [actionKey, ms].
+    auto(list){
+      vzAutoplay(el, list.map(([k, ms]) => ({ run: () => U.fire(k), ms })), {
+        reset: () => U.reset(),
+        onStop: () => { vzNext(el, U._next) },
+      })
+    },
   }
-
-  function act(k, a){
-    const n = a !== null && a !== undefined ? parseInt(a, 10) : NaN
-    if (k === 'next' && S.level < MAX) { P.stop(); S = fresh(S.level + 1); cap = levelCap() }
-    else if (k === 'prev' && S.level > 1) { P.stop(); S = fresh(S.level - 1); cap = levelCap() }
-    else if (k === 'send') send()
-    else if (k === 'burst') {
-      let ok = 0
-      for (let i = 0; i < 5; i++) if (send()) ok++
-      if (ok) cap = t('kafka_sb_cap_burst', { n: ok }) + ' ' + cap
-    }
-    else if (k === 'stop') { S.stopped = !S.stopped; cap = t(S.stopped ? 'kafka_sb_cap_stop' : 'kafka_sb_cap_start', { lag: lagA() }) }
-    else if (k === 'rewind') { S.commA = S.commA.map(() => 0); cap = t('kafka_sb_cap_rewind', { lag: lagA() }) }
-    else if (k === 'key') { S.key = a; cap = a === 'none' ? t('kafka_sb_cap_key_none') : t('kafka_sb_cap_key', { key: a, h: KF_HASH[a], n: S.parts, p: KF_HASH[a] % S.parts }) }
-    else if (k === 'addpart' && S.parts < 4) {
-      const before = KF_KEYS.map(x => KF_HASH[x] % S.parts)
-      S.parts++; S.logs.push([]); S.commA.push(0); S.commB.push(0)
-      const moved = KF_KEYS.filter((x, i) => KF_HASH[x] % S.parts !== before[i])
-        .map(x => `${x}: P${before[KF_KEYS.indexOf(x)]} → P${KF_HASH[x] % S.parts}`)
-      if (S.level >= 5) S.rebal = 2
-      cap = t('kafka_sb_cap_addpart', { n: S.parts, list: moved.join(', ') || '-' })
-    }
-    else if (k === 'addc' && S.cons.length < 5) {
-      S.cons.push({ id: S.cons.length + 1, active: true, slow: false, skip: 0, rr: 0 }); S.rebal = 2
-      const act = S.cons.filter(c => c.active).length
-      cap = t('kafka_sb_cap_addc', { id: S.cons.length }) + (act > S.parts ? ' ' + t('kafka_sb_cap_idlec', { p: S.parts }) : '')
-    }
-    else if (k === 'rmc') {
-      const c = S.cons.find(x => x.id === n)
-      if (c && c.active) { c.active = false; S.rebal = 2; cap = t('kafka_sb_cap_rmc', { id: n }) }
-    }
-    else if (k === 'slow') {
-      const c = S.cons.find(x => x.id === n)
-      if (c) { c.slow = !c.slow; c.skip = 0; cap = t(c.slow ? 'kafka_sb_cap_slow_on' : 'kafka_sb_cap_slow_off', { id: n }) }
-    }
-    else if (k === 'groupb') {
-      S.groupB = !S.groupB; S.commB = S.commB.map(() => 0); S.bRr = 0
-      cap = t(S.groupB ? 'kafka_sb_cap_groupb_on' : 'kafka_sb_cap_groupb_off')
-    }
-    else if (k === 'broker' && n >= 0 && n < 3) {
-      S.brokers[n] = !S.brokers[n]
-      const ps = []
-      for (let p = 0; p < S.parts; p++) if (leaderOf(p) === n) ps.push('P' + p)
-      cap = t(S.brokers[n] ? 'kafka_sb_cap_broker_up' : 'kafka_sb_cap_broker_down', { b: n + 1, list: ps.join(', ') })
-    }
-  }
-
-  // ── rendering ──
-  function chipsHTML(){
-    let h = ''
-    for (let l = 1; l <= S.level; l++) KF_LEVEL_TERMS[l - 1].forEach(x => {
-      h += `<span class="vz-chip${l === S.level ? ' kf-chip-new' : ''}">${l === S.level ? '★ ' : ''}${t('kafka_term_' + x)}</span>`
-    })
-    return `<div class="kf-row" aria-label="${t('kafka_sb_learned')}"><span class="kf-set-l" style="min-width:0">${t('kafka_sb_learned')}</span>${h}</div>`
-  }
-  function laneHTML(p){
-    const log = S.logs[p], len = log.length, start = Math.max(0, len - SHOW)
-    const bms = []
-    bms.push({ at: S.commA[p], txt: '▸' + t('kafka_sb_bm_a') })
-    if (S.groupB && S.level >= 5) bms.push({ at: S.commB[p], txt: '▸' + t('kafka_sb_bm_b') })
-    const mark = i => bms.filter(b => (b.at === i) || (i === start && b.at < start)).map(b => `<span class="kf-bm">${b.txt}</span>`).join('')
-    let cells = start > 0 ? `<span class="kf-lane-h" style="min-width:0">…</span>` : ''
-    for (let i = start; i < len; i++) {
-      const m = log[i]
-      cells += mark(i) + `<span class="kf-cell${i < S.commA[p] ? ' done' : ''}" style="${kfKeyStyle(m.k)}" title="offset ${i}${m.k ? ', key ' + m.k : ''}"><small>o${i}</small>#${m.n}${S.level >= 4 ? `<small>${m.k || t('kafka_sb_nokey_short')}</small>` : ''}</span>`
-    }
-    cells += bms.filter(b => b.at >= len).map(b => `<span class="kf-bm">${b.txt}</span>`).join('')
-    if (!len) cells = `<small style="color:var(--muted)">${t('kafka_sb_empty')}</small> ` + bms.map(b => `<span class="kf-bm">${b.txt}</span>`).join('')
-    const head = S.parts > 1 ? 'P' + p : t('kafka_sb_lane')
-    const br = S.level >= 6 ? `<br><small>${t('kafka_sb_on_broker', { b: leaderOf(p) + 1 })}${online(p) ? '' : ' ✖ ' + t('kafka_sb_offline')}</small>` : ''
-    return `<div class="kf-lane"><div class="kf-lane-h">${head}${br}</div>${cells}</div>`
-  }
-  function consumersHTML(){
-    const L = S.level
-    if (L < 5) {
-      return `<div class="kf-row"><div class="kf-box${S.stopped ? ' dead' : ''}"><strong>${t('kafka_sb_billing')}</strong><br>
-        <small>${S.stopped ? '✖ ' + t('kafka_sb_down') : '✓ ' + t('kafka_sb_up')}</small></div>
-        ${kfBtn('stop', S.stopped ? t('kafka_sb_start_b') : t('kafka_sb_stop_b'), { bad: !S.stopped, ok: S.stopped })}</div>`
-    }
-    const own = owners()
-    let h = `<div class="kf-lbl">${t('kafka_sb_group_a')}${S.rebal > 0 ? ' · ⟳ ' + t('kafka_sb_rebalancing') : ''}</div><div class="kf-row">`
-    S.cons.forEach(c => {
-      const mine = own.map((id, p) => id === c.id ? 'P' + p : null).filter(Boolean)
-      const st = !c.active ? '✖ ' + t('kafka_sb_removed') : mine.length ? mine.join(', ') : '○ ' + t('kafka_sb_idle')
-      h += `<div class="kf-box${c.active ? '' : ' dead'}"><strong>billing-${c.id}</strong>${c.slow && c.active ? ' 🐢' : ''}<br><small>${st}</small>`
-      if (c.active) h += `<div class="kf-row">${kfBtn('slow', c.slow ? t('kafka_sb_fast') : t('kafka_sb_slow'), { a: c.id, pressed: c.slow })}${kfBtn('rmc', t('kafka_sb_remove'), { a: c.id, bad: true })}</div>`
-      h += `</div>`
-    })
-    h += `</div>`
-    if (S.groupB) h += `<div class="kf-lbl">${t('kafka_sb_group_b')}</div><div class="kf-row"><div class="kf-box"><strong>audit-1</strong><br><small>${Array.from({ length: S.parts }, (_, p) => 'P' + p).join(', ')}</small></div></div>`
-    return h
-  }
-  function brokersHTML(){
-    let h = `<div class="kf-lbl">${t('kafka_sb_cluster')}</div><div class="kf-row">`
-    for (let b = 0; b < 3; b++) {
-      const ps = []
-      for (let p = 0; p < S.parts; p++) if (leaderOf(p) === b) ps.push('P' + p)
-      h += `<div class="kf-box${S.brokers[b] ? '' : ' dead'}"><strong>broker ${b + 1}</strong> ${S.brokers[b] ? '✓' : '✖ ' + t('kafka_sb_down')}<br>
-        <small>${t('kafka_sb_hosts')}: ${ps.join(', ') || '-'}</small><div class="kf-row">
-        ${kfBtn('broker', S.brokers[b] ? t('kafka_sb_kill') : t('kafka_sb_restart'), { a: b, bad: S.brokers[b], ok: !S.brokers[b] })}</div></div>`
-    }
-    return h + `</div>`
-  }
-  function tableHTML(){
-    const L = S.level, grpB = S.groupB && L >= 5
-    let h = `<table class="kf-tbl"><thead><tr><th>${t('kafka_sb_th_part')}</th>${L >= 6 ? `<th>broker</th>` : ''}<th>${t('kafka_sb_th_end')}</th><th>${t('kafka_sb_th_comm_a')}</th>${L >= 5 ? `<th>${t('kafka_sb_th_lag_a')}</th>` : ''}${grpB ? `<th>${t('kafka_sb_th_comm_b')}</th><th>${t('kafka_sb_th_lag_b')}</th>` : ''}</tr></thead><tbody>`
-    for (let p = 0; p < S.parts; p++) {
-      const end = S.logs[p].length
-      h += `<tr><td>P${p}</td>${L >= 6 ? `<td>${leaderOf(p) + 1}${online(p) ? '' : ' ✖'}</td>` : ''}<td>${end}</td><td>${S.commA[p]}</td>${L >= 5 ? `<td>${end - S.commA[p]}</td>` : ''}${grpB ? `<td>${S.commB[p]}</td><td>${end - S.commB[p]}</td>` : ''}</tr>`
-    }
-    return h + `</tbody></table>`
-  }
-  function actionsHTML(){
-    const L = S.level
-    if (L === 1) return `<div class="kf-row">${kfBtn('send', t('kafka_sb_send_req'))}</div>`
-    let h = `<div class="kf-row">${kfBtn('send', t('kafka_sb_send'))}${kfBtn('burst', t('kafka_sb_send5'))}${kfBtn('rewind', t('kafka_sb_rewind'))}</div>`
-    if (L >= 4) {
-      h += `<div class="kf-row"><span class="kf-set-l">${t('kafka_sb_key_label')}</span>` +
-        KF_KEYS.concat(['none']).map(k => kfBtn('key', k === 'none' ? t('kafka_sb_nokey') : k, { a: k, on: S.key === k, pressed: S.key === k })).join('') +
-        kfBtn('addpart', t('kafka_sb_addpart'), { dis: S.parts >= 4 }) + `</div>`
-      h += `<div class="kf-row"><small style="color:var(--muted)">${t('kafka_sb_hashline', { n: S.parts, map: KF_KEYS.map(k => `${k}: ${KF_HASH[k]} % ${S.parts} = P${KF_HASH[k] % S.parts}`).join(' · ') })}</small></div>`
-    }
-    if (L >= 5) h += `<div class="kf-row">${kfBtn('addc', t('kafka_sb_addc'), { dis: S.cons.length >= 5 })}${kfBtn('groupb', S.groupB ? t('kafka_sb_groupb_off') : t('kafka_sb_groupb_on'), { pressed: S.groupB })}</div>`
-    return h
-  }
-  function render(){
-    const L = S.level
-    let h = `<div class="kf-panel"><strong>${t('kafka_sb_concept', { n: L, total: MAX })}: ${t('kafka_sb_l' + L + '_name')}</strong><br>${t('kafka_sb_l' + L + '_text')}<br>
-      <strong>${t('vz_try')}</strong> ${t('kafka_sb_l' + L + '_try')}<br><strong>${t('vz_expect')}</strong> ${t('kafka_sb_l' + L + '_expect')}</div>`
-    h += chipsHTML()
-    h += `<div class="kf-row">${kfBtn('prev', '◀ ' + t('kafka_sb_prev'), { dis: L === 1 })}${kfBtn('next', t('kafka_sb_next') + ' ▶', { dis: L === MAX })}</div>`
-    h += actionsHTML()
-    if (L === 1) {
-      h += `<div class="kf-row" style="margin-top:.6rem"><div class="kf-box"><strong>${t('kafka_sb_payment')}</strong><br><small>${t('kafka_sb_l1_counts', { ok: S.ok, fail: S.fail })}</small></div>
-        <span style="font-size:12px;color:var(--muted)">— ${t('kafka_sb_http')} →</span></div>` + consumersHTML()
-    } else {
-      h += `<div class="kf-row" style="margin-top:.6rem"><div class="kf-box"><strong>${t('kafka_sb_payment')}</strong> (producer)</div>
-        <span style="font-size:12px;color:var(--muted)">→ ${t('kafka_sb_appends')} →</span></div>`
-      h += `<div class="kf-lbl">topic: payments</div>`
-      for (let p = 0; p < S.parts; p++) h += laneHTML(p)
-      h += consumersHTML()
-      if (L >= 6) h += brokersHTML()
-      h += tableHTML()
-    }
-    const dyn = el.querySelector('.kf-dyn')
-    if (dyn) dyn.innerHTML = h
-    vzCaption(el, cap)
-  }
-
-  el.innerHTML = vzShell(t('kafka_sb_title'), KF_CSS + `<div class="kf-dyn"></div>` + vzControls({ play: true, step: true, speed: true }), t('kafka_sb_try'), t('kafka_sb_expect'))
-  const P = kfPlayer(el, () => { tick(); render() }, () => false)
-  kfBind(el, (k, a, vz, sp, b) => {
-    if (vz === 'play') { P.toggle(); cap = t(P.playing() ? 'kafka_sb_cap_play' : 'kafka_sb_cap_pause'); render(); return }
-    if (vz === 'step') { P.stop(); tick(); render(); return }
-    if (vz === 'reset') { P.stop(); S = fresh(S.level); cap = t('kafka_sb_cap_reset'); render(); return }
-    if (sp) { P.setSpeed(sp, b); cap = t('kafka_sb_cap_speed', { s: t('vz_' + sp) }); render(); return }
-    if (k) { act(k, a); render() }
-  })
-  cap = levelCap()
-  render()
-}
-
-// ═════════════════════════════════════════════════════════════
-// VIZ["kafka-journey"]
-// ═════════════════════════════════════════════════════════════
-const KF_NODES = {
-  producer: [90, 40], key: [90, 130], acks: [90, 220], minisr: [90, 310],
-  topic: [300, 40], partition: [300, 130], replica: [300, 220], isr: [300, 310], hw: [300, 400],
-  broker: [510, 40], offset: [510, 130], leader: [510, 220], follower: [510, 310], dlq: [510, 400],
-  consumer: [740, 40], group: [740, 130], commit: [740, 220], lag: [740, 310], rebalance: [740, 400],
-}
-// [from, to, label key, bend]
-const KF_EDGES = [
-  ['topic', 'partition', 'has_many'], ['producer', 'topic', 'writes_to'], ['producer', 'key', 'attaches'],
-  ['key', 'partition', 'decides'], ['partition', 'offset', 'numbers'], ['partition', 'replica', 'copied_as'],
-  ['broker', 'replica', 'hosts'], ['replica', 'leader', 'one_is'], ['replica', 'follower', 'others_are'],
-  ['follower', 'leader', 'fetches_from'], ['isr', 'replica', 'subset_of'], ['isr', 'hw', 'determines'],
-  ['acks', 'isr', 'waits_for'], ['minisr', 'isr', 'min_size'], ['hw', 'offset', 'marks'],
-  ['group', 'consumer', 'splits'], ['consumer', 'partition', 'reads'], ['commit', 'group', 'stored_per'],
-  ['commit', 'offset', 'saves'], ['lag', 'commit', 'measured'], ['dlq', 'commit', 'lets_commit'],
-  ['rebalance', 'group', 'reassigns', 150],
-]
-const KF_SYMPTOMS = {
-  order: ['key', 'partition', 'consumer', 'producer'],
-  lag: ['lag', 'consumer', 'group', 'partition', 'rebalance'],
-  loss: ['acks', 'minisr', 'isr', 'leader', 'commit'],
-  rebal: ['rebalance', 'consumer', 'group', 'commit'],
-  dup: ['commit', 'rebalance', 'producer', 'consumer'],
-}
-const KF_STATION_CHIPS = {
-  send: ['producer'], partition: ['key', 'partition'], append: ['leader', 'offset'], replicate: ['follower'],
-  hw: ['isr', 'hw'], ack: ['acks'], fetch: ['group'], process: ['consumer'], commit: ['commit'], done: [],
-}
-
-VIZ["kafka-journey"] = function(el){
-  let mode = 'journey', cap = ''
-  let J = freshJ(null)
-  let M = { sel: null, shown: 0 }
-  let D = { sym: null, shown: 0 }
-
-  function buildSeq(o){
-    const prod = o.acks === '1' ? ['send', 'partition', 'append', 'ack', 'replicate', 'hw'] : ['send', 'partition', 'append', 'replicate', 'hw', 'ack']
-    const cons = o.order === 'after' ? ['fetch', 'process', 'commit'] : ['fetch', 'commit', 'process']
-    return prod.concat(cons, ['done'])
-  }
-  function freshJ(keep){
-    const o = keep ? { acks: keep.acks, minIsr: keep.minIsr, keyOn: keep.keyOn, order: keep.order, crash: keep.crash, slow: keep.slow }
-                   : { acks: 'all', minIsr: 2, keyOn: true, order: 'after', crash: false, slow: false }
-    return Object.assign(o, {
-      seq: buildSeq(o), i: 0, last: -1, started: false,
-      rep: [0, 1, 2].map(() => ({ alive: true, has: false })), leader: 0, isr: [0, 1, 2],
-      hw: false, acked: false, part: null,
-      cons: [{ alive: true }, { alive: true }], owner: 0,
-      processed: 0, committed: false, fetched: false, crashDone: false, slowDone: false, killedC: false,
-      dupCause: null, outcome: null, cause: null,
-    })
-  }
-  const idx = ph => J.seq.indexOf(ph)
-  const other = () => (J.owner === 0 ? 1 : 0)
-  function moveAway(kill){
-    const was = J.owner, o = other()
-    if (J.cons[o].alive) { if (kill) J.cons[was].alive = false; J.owner = o }
-    return was
-  }
-  function outcomeLine(){ return `<strong>${t('kafka_jr_out_' + J.outcome)}</strong>` }
-  function end(out, cause, text){ J.outcome = out; J.cause = cause; cap = text + ' ' + outcomeLine() }
-
-  function jStep(){
-    if (J.outcome) { cap = t('kafka_jr_cap_over'); return }
-    J.started = true
-    const ph = J.seq[J.i]
-    J.last = J.i
-    J.i++
-    if (ph === 'send') cap = t('kafka_jr_cap_send')
-    else if (ph === 'partition') { J.part = J.keyOn ? 1 : 2; cap = t(J.keyOn ? 'kafka_jr_cap_part_key' : 'kafka_jr_cap_part_nokey') }
-    else if (ph === 'append') {
-      if (J.acks === 'all' && J.isr.length < J.minIsr) return end('rejected', 'minisr', t('kafka_jr_cap_rej_before', { isr: J.isr.length, min: J.minIsr }))
-      J.rep[J.leader].has = true
-      cap = t('kafka_jr_cap_append', { b: J.leader + 1 })
-    }
-    else if (ph === 'replicate') {
-      const got = J.isr.filter(b => b !== J.leader && J.rep[b].alive)
-      got.forEach(b => { J.rep[b].has = true })
-      cap = got.length ? t('kafka_jr_cap_repl', { list: got.map(b => 'B' + (b + 1)).join(', ') }) : t('kafka_jr_cap_repl_none')
-    }
-    else if (ph === 'hw') {
-      if (J.acks === 'all' && J.isr.length < J.minIsr) return end('rejected', 'minisr', t('kafka_jr_cap_rej_after', { isr: J.isr.length, min: J.minIsr }))
-      J.hw = true
-      cap = t('kafka_jr_cap_hw', { n: J.isr.length, list: J.isr.map(b => 'B' + (b + 1)).join(', ') })
-    }
-    else if (ph === 'ack') { J.acked = true; cap = t(J.acks === '1' ? 'kafka_jr_cap_ack1' : 'kafka_jr_cap_ackall') }
-    else if (ph === 'fetch') { J.fetched = true; cap = t('kafka_jr_cap_fetch', { c: J.owner + 1 }) }
-    else if (ph === 'process') {
-      J.processed++
-      cap = t(J.processed > 1 ? 'kafka_jr_cap_proc_again' : 'kafka_jr_cap_proc', { c: J.owner + 1, n: J.processed })
-      if (J.slow && !J.slowDone) {
-        J.slowDone = true
-        const was = moveAway(false)
-        if (!J.committed) { J.dupCause = 'maxpoll'; J.i = idx('fetch'); J.fetched = false; cap += ' ' + t('kafka_jr_cap_slow_dup', { c: was + 1, c2: J.owner + 1 }) }
-        else cap += ' ' + t('kafka_jr_cap_slow_safe', { c: was + 1, c2: J.owner + 1 })
-      } else if (J.crash && !J.crashDone && J.order === 'after') {
-        J.crashDone = true
-        const was = moveAway(true)
-        J.dupCause = 'commit'; J.i = idx('fetch'); J.fetched = false
-        cap += ' ' + t('kafka_jr_cap_crash_dup', { c: was + 1, c2: J.owner + 1 })
-      }
-    }
-    else if (ph === 'commit') {
-      J.committed = true
-      cap = t('kafka_jr_cap_commit', { c: J.owner + 1 })
-      if (J.crash && !J.crashDone && J.order === 'before') {
-        J.crashDone = true
-        const was = moveAway(true)
-        J.i = idx('done')
-        cap += ' ' + t('kafka_jr_cap_crash_lost', { c: was + 1, c2: J.owner + 1 })
-      }
-    }
-    else if (ph === 'done') {
-      if (J.processed > 1) end('dup', J.dupCause || 'commit', t('kafka_jr_cap_done'))
-      else if (J.processed === 0) end('lost', 'commit', t('kafka_jr_cap_done'))
-      else if (!J.keyOn) end('reordered', 'key', t('kafka_jr_cap_done'))
-      else end('ok', 'none', t('kafka_jr_cap_done'))
-    }
-  }
-
-  function killLeader(){
-    if (J.outcome) return
-    J.started = true
-    const old = J.leader
-    J.rep[old].alive = false
-    J.isr = J.isr.filter(b => b !== old)
-    const cand = J.isr.filter(b => J.rep[b].alive)
-    const had = J.rep[old].has
-    if (!cand.length) {
-      if (had && J.acked) return end('lost', J.acks === '1' ? 'acks' : 'minisr', t('kafka_jr_cap_lost_only', { b: old + 1 }))
-      return end('offline', 'replica', t('kafka_jr_cap_offline', { b: old + 1 }))
-    }
-    J.leader = cand[0]
-    if (had && !J.rep[J.leader].has) {
-      if (J.acked) return end('lost', 'acks', t('kafka_jr_cap_lost_acks1', { old: old + 1, b: J.leader + 1 }))
-      J.hw = false
-      J.i = idx('append')
-      cap = t('kafka_jr_cap_retry', { old: old + 1, b: J.leader + 1 })
+  el.addEventListener('click', ev => {
+    const tg = ev.target
+    if (!tg || !tg.closest) return
+    const b = tg.closest('button')
+    if (b) {
+      if (b.classList.contains('kfv-bx')) { U.hideBub(); return }
+      if (b.getAttribute('data-vz') === 'reset') { U.reset(); return }
+      const p = b.getAttribute('data-p')
+      if (p !== null && U._pick) { U._pick(+p); return }
+      const k = b.getAttribute('data-k')
+      if (k && !b.disabled) U.fire(k)
       return
     }
-    cap = t('kafka_jr_cap_failover', { old: old + 1, b: J.leader + 1 })
-  }
-  function killFollower(){
-    if (J.outcome) return
-    const f = [0, 1, 2].find(b => b !== J.leader && J.rep[b].alive)
-    if (f === undefined) return
-    J.started = true
-    J.rep[f].alive = false
-    J.isr = J.isr.filter(b => b !== f)
-    cap = t('kafka_jr_cap_kill_follower', { b: f + 1, n: J.isr.length, min: J.minIsr })
-  }
-  function killConsumer(){
-    if (J.outcome || J.killedC) return
-    J.started = true
-    J.killedC = true
-    const was = moveAway(true)
-    const v = { c: was + 1, c2: J.owner + 1 }
-    if (J.processed > 0 && !J.committed) { J.dupCause = 'commit'; J.i = idx('fetch'); J.fetched = false; cap = t('kafka_jr_cap_killc_dup', v) }
-    else if (J.committed && J.processed === 0) { J.i = idx('done'); cap = t('kafka_jr_cap_killc_lost', v) }
-    else { if (J.fetched && !J.processed) { J.i = idx('fetch'); J.fetched = false } cap = t('kafka_jr_cap_killc_safe', v) }
-  }
-  function setOpt(a){
-    if (J.started) { cap = t('kafka_jr_cap_locked'); return }
-    const [key, v] = String(a).split(':')
-    const val = key === 'minIsr' ? parseInt(v, 10) : (v === 'true' ? true : v === 'false' ? false : v)
-    const keep = Object.assign({}, J, { [key]: val })
-    J = freshJ(keep)
-    cap = t('kafka_jr_cap_set', { k: key === 'minIsr' ? 'min.insync.replicas' : key === 'acks' ? 'acks' : t('kafka_jr_set_' + key), v: optLabel(key, val) })
-  }
-  function optLabel(key, v){
-    if (key === 'keyOn') return t(v ? 'kafka_jr_key_on' : 'kafka_jr_key_off')
-    if (key === 'order') return t(v === 'after' ? 'kafka_jr_order_after' : 'kafka_jr_order_before')
-    if (key === 'crash' || key === 'slow') return t(v ? 'kafka_jr_on' : 'kafka_jr_off')
-    return String(v)
-  }
-
-  // ── map / diagnose steps ──
-  function mStep(){
-    if (M.shown >= KF_EDGES.length) { cap = t('kafka_jr_cap_map_all'); return }
-    M.sel = null
-    const e = KF_EDGES[M.shown++]
-    cap = t('kafka_jr_cap_edge', { n: M.shown, total: KF_EDGES.length }) + ' ' + edgeSentence(e)
-  }
-  function dStep(){
-    if (!D.sym) { cap = t('kafka_jr_cap_pick'); return }
-    const list = KF_SYMPTOMS[D.sym]
-    if (D.shown >= list.length) { cap = t('kafka_jr_cap_diag_done'); return }
-    D.shown++
-    cap = `<strong>${D.shown}. ${t('kafka_jr_n_' + list[D.shown - 1])}</strong>: ${t('kafka_jr_dq_' + D.sym + '_' + D.shown)}`
-  }
-  function edgeSentence(e){ return `<strong>${t('kafka_jr_n_' + e[0])}</strong> — ${t('kafka_jr_e_' + e[2])} → <strong>${t('kafka_jr_n_' + e[1])}</strong>` }
-  function selectNode(id){
-    M.sel = id
-    const rel = KF_EDGES.filter(e => e[0] === id || e[1] === id).map(edgeSentence)
-    cap = `<strong>${t('kafka_jr_n_' + id)}</strong>: ${t('kafka_jr_def_' + id)}` + (rel.length ? '<br>' + rel.join(' · ') : '')
-  }
-  function stepAny(){ if (mode === 'journey') jStep(); else if (mode === 'map') mStep(); else dStep() }
-  function doneAny(){
-    if (mode === 'journey') return !!J.outcome
-    if (mode === 'map') return M.shown >= KF_EDGES.length
-    return !D.sym || D.shown >= KF_SYMPTOMS[D.sym].length
-  }
-  function resetAny(){
-    if (mode === 'journey') { J = freshJ(J); cap = t('kafka_jr_cap_reset_j') }
-    else if (mode === 'map') { M = { sel: null, shown: 0 }; cap = t('kafka_jr_cap_reset_m') }
-    else { D = { sym: null, shown: 0 }; cap = t('kafka_jr_cap_reset_d') }
-  }
-  function modeCap(){ return t('kafka_jr_cap_mode_' + mode) }
-
-  // ── rendering ──
-  function svgMap(active, hl, badges){
-    let lines = '', labels = '', nodes = ''
-    const dimOthers = active.size > 0
-    KF_EDGES.forEach((e, i) => {
-      const a = KF_NODES[e[0]], b = KF_NODES[e[1]], on = active.has(i)
-      let d, lx, ly
-      if (e[3]) {
-        const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.sqrt(dx * dx + dy * dy) || 1
-        const cx = (a[0] + b[0]) / 2 + (-dy / len) * e[3], cy = (a[1] + b[1]) / 2 + (dx / len) * e[3]
-        d = `M${a[0]} ${a[1]} Q${cx} ${cy} ${b[0]} ${b[1]}`
-        lx = 0.25 * a[0] + 0.5 * cx + 0.25 * b[0]; ly = 0.25 * a[1] + 0.5 * cy + 0.25 * b[1]
-      } else { d = `M${a[0]} ${a[1]} L${b[0]} ${b[1]}`; lx = (a[0] + b[0]) / 2; ly = (a[1] + b[1]) / 2 }
-      lines += `<path d="${d}" style="fill:none;stroke:${on ? 'var(--accent)' : 'var(--border2)'};stroke-width:${on ? 2.4 : 1.2};opacity:${dimOthers && !on ? 0.35 : 1}"/>`
-      if (on) labels += `<text x="${lx}" y="${ly + 4}" text-anchor="middle" style="font-size:11px;font-weight:700;fill:var(--accent);paint-order:stroke;stroke:var(--bg);stroke-width:4px">${vzEsc(t('kafka_jr_e_' + e[2]))}</text>`
-    })
-    Object.keys(KF_NODES).forEach(id => {
-      const [x, y] = KF_NODES[id], sel = M.sel === id && mode === 'map', h = hl.has(id)
-      const stroke = sel ? 'var(--accent)' : h ? 'var(--amber)' : 'var(--border2)'
-      const fill = sel ? 'var(--accent-bg)' : h ? 'var(--amber-bg)' : 'var(--bg2)'
-      const name = t('kafka_jr_n_' + id)
-      nodes += `<g data-k="node" data-a="${id}" role="button" tabindex="0" aria-label="${vzEsc(name)}">
-        <rect x="${x - 54}" y="${y - 15}" width="108" height="30" rx="8" style="fill:${fill};stroke:${stroke};stroke-width:${sel || h ? 2.2 : 1.3}"/>
-        <text x="${x}" y="${y + 4}" text-anchor="middle" style="font-size:11.5px;font-weight:${sel || h ? 700 : 500};fill:var(--text)">${vzEsc(name)}</text>
-        ${badges[id] ? `<circle cx="${x + 50}" cy="${y - 13}" r="10" style="fill:var(--amber);stroke:var(--bg);stroke-width:2"/><text x="${x + 50}" y="${y - 9}" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#fff">${badges[id]}</text>` : ''}
-      </g>`
-    })
-    return `<svg class="kf-svg" viewBox="0 0 880 440" role="group" aria-label="${t('kafka_jr_map_aria')}">${lines}${nodes}${labels}</svg>`
-  }
-  function settingsHTML(){
-    const lock = J.started
-    const grp = (label, key, opts) => `<div class="kf-row"><span class="kf-set-l">${label}</span>` +
-      opts.map(([v, txt]) => kfBtn('set', txt, { a: key + ':' + v, on: J[key] === v, pressed: J[key] === v, dis: lock })).join('') + `</div>`
-    return `<div class="kf-lbl">${t('kafka_jr_settings')}${lock ? ' · 🔒 ' + t('kafka_jr_locked') : ''}</div>` +
-      grp('acks', 'acks', [['1', '1'], ['all', 'all']]) +
-      grp('min.insync.replicas', 'minIsr', [[1, '1'], [2, '2']]) +
-      grp(t('kafka_jr_set_keyOn'), 'keyOn', [[true, t('kafka_jr_key_on')], [false, t('kafka_jr_key_off')]]) +
-      grp(t('kafka_jr_set_order'), 'order', [['after', t('kafka_jr_order_after')], ['before', t('kafka_jr_order_before')]]) +
-      grp(t('kafka_jr_set_crash'), 'crash', [[false, t('kafka_jr_off')], [true, t('kafka_jr_on')]]) +
-      grp(t('kafka_jr_set_slow'), 'slow', [[false, t('kafka_jr_off')], [true, t('kafka_jr_on')]])
-  }
-  function journeyHTML(){
-    const over = !!J.outcome
-    let h = settingsHTML()
-    h += `<div class="kf-lbl">${t('kafka_jr_faults')}</div><div class="kf-row">` +
-      kfBtn('kleader', t('kafka_jr_kill_leader'), { bad: true, dis: over }) +
-      kfBtn('kfollower', t('kafka_jr_kill_follower'), { bad: true, dis: over || ![0, 1, 2].some(b => b !== J.leader && J.rep[b].alive) }) +
-      kfBtn('kconsumer', t('kafka_jr_kill_consumer'), { bad: true, dis: over || J.killedC }) + `</div>`
-    h += `<div class="kf-lbl">${t('kafka_jr_stations')}</div><div class="kf-row">` + J.seq.map((ph, n) => {
-      const cls = n === J.last ? ' cur' : (n === J.i && !over) ? ' next' : n < J.last ? ' past' : ''
-      const chips = KF_STATION_CHIPS[ph].map(c => t('kafka_jr_n_' + c)).join(', ')
-      return `<div class="kf-st${cls}">${n + 1}. ${t('kafka_jr_st_' + ph)}${chips ? `<br><small>${chips}</small>` : ''}</div>`
-    }).join('<span aria-hidden="true">→</span>') + `</div>`
-    // producer
-    const pst = J.outcome === 'rejected' ? '✖ ' + t('kafka_jr_p_error') : J.acked ? '✓ ' + t('kafka_jr_p_acked') : J.started ? '… ' + t('kafka_jr_p_waiting') : t('kafka_jr_p_ready')
-    h += `<div class="kf-lbl">${t('kafka_jr_replicas', { p: J.part === null ? (J.keyOn ? 1 : 2) : J.part })}</div><div class="kf-row">`
-    h += `<div class="kf-box"><strong>producer</strong> (acks=${J.acks})<br><small>${t('kafka_jr_msg', { k: J.keyOn ? 'acc-1' : t('kafka_jr_key_off') })}</small><br><small>${pst}</small></div>`
-    for (let b = 0; b < 3; b++) {
-      const r = J.rep[b], isLeader = b === J.leader, inIsr = J.isr.includes(b)
-      const old = `<span class="kf-cell" style="${J.keyOn ? kfKeyStyle('acc-1') : ''}"><small>o0</small>#1</span>`
-      const mine = r.has ? `<span class="kf-cell" style="${J.keyOn ? kfKeyStyle('acc-1') : ''}"><small>o1</small>#2</span>` : ''
-      const hw = isLeader && r.alive ? `<span class="kf-bm">HW</span>` : ''
-      const cells = J.hw ? old + mine + hw : old + hw + mine
-      h += `<div class="kf-box${r.alive ? '' : ' dead'}${isLeader && r.alive ? ' hi' : ''}"><strong>broker ${b + 1}</strong> · ${!r.alive ? '✖ ' + t('kafka_jr_dead') : isLeader ? 'leader' : 'follower'}<br>
-        <small>ISR: ${inIsr ? '✓' : '✗'}</small><div class="kf-row">${cells}</div></div>`
-    }
-    h += `</div><div class="kf-lbl">${t('kafka_jr_group')}</div><div class="kf-row">`
-    for (let c = 0; c < 2; c++) {
-      const cs = J.cons[c], own = J.owner === c
-      h += `<div class="kf-box${cs.alive ? '' : ' dead'}${own ? ' hi' : ''}"><strong>consumer c${c + 1}</strong>${cs.alive ? '' : ' ✖ ' + t('kafka_jr_crashed')}<br><small>${own ? t('kafka_jr_owns', { p: J.part === null ? (J.keyOn ? 1 : 2) : J.part }) : t('kafka_jr_standby')}</small></div>`
-    }
-    h += `<div class="kf-box"><strong>${t('kafka_jr_ledger')}</strong><br><small>${t('kafka_jr_applied', { n: J.processed })}</small><br><small>${t('kafka_jr_committed')}: ${J.committed ? '2 ✓' : '1'}</small></div></div>`
-    if (J.outcome) {
-      const cls = J.outcome === 'ok' ? 'kf-ok' : (J.outcome === 'lost' || J.outcome === 'dup') ? 'kf-bad' : 'kf-warn'
-      const icon = { ok: '✓', lost: '✖', dup: '⧉', reordered: '⇅', rejected: '⛔', offline: '⏸' }[J.outcome]
-      const cause = J.cause && J.cause !== 'none' ? ` — ${t('kafka_jr_cause')}: <code>${t('kafka_jr_c_' + J.cause)}</code>` : ''
-      h += `<div class="kf-banner ${cls}" role="status">${icon} ${t('kafka_jr_out_' + J.outcome)}${cause}<br><span style="font-weight:400">${t('kafka_jr_fix_' + J.outcome + '_' + J.cause)}</span></div>`
-    }
-    return h
-  }
-  function mapHTML(){
-    const active = new Set()
-    if (M.sel) KF_EDGES.forEach((e, i) => { if (e[0] === M.sel || e[1] === M.sel) active.add(i) })
-    else for (let i = 0; i < M.shown; i++) active.add(i)
-    const hl = new Set()
-    active.forEach(i => { hl.add(KF_EDGES[i][0]); hl.add(KF_EDGES[i][1]) })
-    if (M.sel) hl.delete(M.sel)
-    const chips = Object.keys(KF_NODES).map(id => kfBtn('node', t('kafka_jr_n_' + id), { a: id, on: M.sel === id, pressed: M.sel === id })).join('')
-    return svgMap(active, hl, {}) + `<div class="kf-row">${chips}</div>`
-  }
-  function diagHTML(){
-    let h = `<div class="kf-row"><span class="kf-set-l">${t('kafka_jr_symptom')}</span>` +
-      Object.keys(KF_SYMPTOMS).map(s => kfBtn('sym', t('kafka_jr_sym_' + s), { a: s, on: D.sym === s, pressed: D.sym === s })).join('') + `</div>`
-    const badges = {}, hl = new Set()
-    let list = ''
-    if (D.sym) {
-      KF_SYMPTOMS[D.sym].slice(0, D.shown).forEach((id, i) => {
-        if (!badges[id]) badges[id] = i + 1
-        hl.add(id)
-        list += `<li><strong>${t('kafka_jr_n_' + id)}</strong>: ${t('kafka_jr_dq_' + D.sym + '_' + (i + 1))}</li>`
-      })
-    }
-    h += svgMap(new Set(), hl, badges)
-    if (list) h += `<ol class="kf-ol">${list}</ol>`
-    else if (D.sym) h += `<p style="font-size:13px;color:var(--muted)">${t('kafka_jr_press_step')}</p>`
-    return h
-  }
-  function render(){
-    let h = `<div class="kf-row" role="tablist">` + ['journey', 'map', 'diagnose'].map(m =>
-      `<button class="viz-btn${mode === m ? ' on' : ''}" role="tab" aria-selected="${mode === m}" data-k="mode" data-a="${m}">${t('kafka_jr_mode_' + m)}</button>`).join('') + `</div>`
-    h += `<div class="kf-panel">${t('kafka_jr_intro_' + mode)}<br><strong>${t('vz_try')}</strong> ${t('kafka_jr_try_' + mode)}<br><strong>${t('vz_expect')}</strong> ${t('kafka_jr_expect_' + mode)}</div>`
-    h += mode === 'journey' ? journeyHTML() : mode === 'map' ? mapHTML() : diagHTML()
-    const dyn = el.querySelector('.kf-dyn')
-    if (dyn) dyn.innerHTML = h
-    vzCaption(el, cap)
-  }
-
-  el.innerHTML = vzShell(t('kafka_jr_title'), KF_CSS + `<div class="kf-dyn"></div>` + vzControls({ play: true, step: true, speed: true }), t('kafka_jr_try'), t('kafka_jr_expect'))
-  const P = kfPlayer(el, () => { stepAny(); render() }, doneAny)
-  kfBind(el, (k, a, vz, sp, b) => {
-    if (vz === 'play') { P.toggle(); cap = t(P.playing() ? 'kafka_sb_cap_play' : 'kafka_sb_cap_pause'); render(); return }
-    if (vz === 'step') { P.stop(); stepAny(); render(); return }
-    if (vz === 'reset') { P.stop(); resetAny(); render(); return }
-    if (sp) { P.setSpeed(sp, b); cap = t('kafka_sb_cap_speed', { s: t('vz_' + sp) }); render(); return }
-    if (k === 'mode') { P.stop(); mode = a; cap = modeCap() }
-    else if (k === 'set') setOpt(a)
-    else if (k === 'kleader') killLeader()
-    else if (k === 'kfollower') killFollower()
-    else if (k === 'kconsumer') killConsumer()
-    else if (k === 'node') { if (mode === 'map') selectNode(a); else cap = `<strong>${t('kafka_jr_n_' + a)}</strong>: ${t('kafka_jr_def_' + a)}` }
-    else if (k === 'sym') { P.stop(); D = { sym: a, shown: 0 }; cap = t('kafka_jr_cap_sym', { s: t('kafka_jr_sym_' + a) }) }
-    else return
-    render()
+    const tn = tg.closest('[data-t]')
+    if (tn && tn.closest('.kfv-main')) { U.bubble(tn.getAttribute('data-t'), tn); return }
+    if (!tg.closest('.kfv-bub')) U.hideBub()
   })
-  cap = modeCap()
-  render()
+  return U
 }
 
 // ═════════════════════════════════════════════════════════════
-// Strings (EN / VI). Technical terms and config names stay English in both.
+// Shared strings: engine + tap-for-definition bubbles (≤ 12 words each)
 // ═════════════════════════════════════════════════════════════
-const KF_EN = {
-  // terms (recap chips)
-  kafka_term_sync: 'sync call', kafka_term_buffer: 'buffer', kafka_term_producer: 'producer', kafka_term_topic: 'topic',
-  kafka_term_message: 'message', kafka_term_offset: 'offset', kafka_term_replay: 'replay', kafka_term_partition: 'partition',
-  kafka_term_key: 'key', kafka_term_consumer: 'consumer', kafka_term_group: 'consumer group', kafka_term_rebalance: 'rebalance',
-  kafka_term_lag: 'lag', kafka_term_broker: 'broker', kafka_term_cluster: 'cluster',
-  // sandbox chrome
-  kafka_sb_title: 'Kafka sandbox — one concept at a time',
-  kafka_sb_try: 'Start at concept 1 and press Next concept when the "Expect" line has happened. Each layer adds one idea to the same picture.',
-  kafka_sb_expect: 'By concept 6 you can explain why a message waits, where it lands, who reads it, and what a dead broker takes down.',
-  kafka_sb_concept: 'Concept {n} of {total}', kafka_sb_learned: 'Terms so far:',
-  kafka_sb_prev: 'Previous concept', kafka_sb_next: 'Next concept',
-  kafka_sb_send_req: 'Send request', kafka_sb_send: 'Send message', kafka_sb_send5: 'Send 5', kafka_sb_rewind: 'Rewind billing to offset 0',
-  kafka_sb_key_label: 'Key of next message:', kafka_sb_nokey: 'no key', kafka_sb_nokey_short: 'no key', kafka_sb_addpart: '+ partition',
-  kafka_sb_hashline: 'partition = hash(key) % {n} (toy hash; Kafka uses murmur2) → {map}',
-  kafka_sb_addc: '+ consumer', kafka_sb_groupb_on: 'Add group "audit"', kafka_sb_groupb_off: 'Remove group "audit"',
-  kafka_sb_payment: 'Payment service', kafka_sb_billing: 'Billing service', kafka_sb_http: 'synchronous HTTP call',
-  kafka_sb_appends: 'appends to', kafka_sb_up: 'running', kafka_sb_down: 'down', kafka_sb_stop_b: 'Stop billing', kafka_sb_start_b: 'Start billing',
-  kafka_sb_l1_counts: 'succeeded: {ok} · failed: {fail}',
-  kafka_sb_lane: 'log', kafka_sb_empty: 'empty', kafka_sb_bm_a: 'billing', kafka_sb_bm_b: 'audit',
-  kafka_sb_on_broker: 'on broker {b}', kafka_sb_offline: 'offline',
-  kafka_sb_group_a: 'Consumer group "billing"', kafka_sb_group_b: 'Consumer group "audit"', kafka_sb_rebalancing: 'rebalancing, paused',
-  kafka_sb_removed: 'removed', kafka_sb_idle: 'idle (no partition)', kafka_sb_slow: 'Make slow', kafka_sb_fast: 'Make normal', kafka_sb_remove: 'Remove',
-  kafka_sb_cluster: 'Cluster (replication factor 1)', kafka_sb_hosts: 'hosts', kafka_sb_kill: 'Kill', kafka_sb_restart: 'Restart',
-  kafka_sb_th_part: 'partition', kafka_sb_th_end: 'end offset', kafka_sb_th_comm_a: 'billing committed', kafka_sb_th_lag_a: 'billing lag',
-  kafka_sb_th_comm_b: 'audit committed', kafka_sb_th_lag_b: 'audit lag',
-  // levels
-  kafka_sb_l1_name: 'The problem: a direct call',
-  kafka_sb_l1_text: 'The payment service calls billing synchronously for every payment. Both must be up at the same moment.',
-  kafka_sb_l1_try: 'Press Stop billing, then Send request a few times.',
-  kafka_sb_l1_expect: 'Every request fails while billing is down, and nothing keeps the work for later. We need a buffer between the two services.',
-  kafka_sb_l2_name: 'The log: topic, message, offset',
-  kafka_sb_l2_text: 'Put a log in between. The topic "payments" is an append-only list; each message gets the next offset (o0, o1, …). Billing keeps a bookmark: the next offset it will read. Reading does not delete anything.',
-  kafka_sb_l2_try: 'Stop billing, Send 5, start billing and press Step a few times. Then press Rewind billing to offset 0 and Step again.',
-  kafka_sb_l2_expect: 'Messages wait while billing is down and are processed in order afterwards. Rewind replays them: a queue that deletes on read could not.',
-  kafka_sb_l3_name: 'Partition: parallel lanes',
-  kafka_sb_l3_text: 'One log is one lane: within a group only one reader can work on it. A topic is therefore split into partitions, independent logs each with their own offsets. Order exists only inside a partition.',
-  kafka_sb_l3_try: 'Send 5 a couple of times and watch which lane each message lands in (no key yet).',
-  kafka_sb_l3_expect: 'Messages spread over P0–P2. #1 and #2 are in different lanes, so nothing guarantees #1 is processed before #2.',
-  kafka_sb_l4_name: 'Key → partition',
-  kafka_sb_l4_text: 'The producer can attach a key, here an account id. partition = hash(key) % partition count, so one key always lands in one lane and keeps its order there.',
-  kafka_sb_l4_try: 'Send several messages for acc-2, a few for acc-3, then some with no key. Then press + partition and send acc-2 again.',
-  kafka_sb_l4_expect: 'All acc-2 messages sit in one lane in send order. After + partition, acc-2 and acc-3 map to other lanes: their new messages are separated from the old ones, so per-account order is no longer guaranteed.',
-  kafka_sb_l5_name: 'Consumer group',
-  kafka_sb_l5_text: 'Billing now runs as several consumers sharing one consumer group. The group splits partitions: each partition is read by exactly one member. Joining or leaving triggers a rebalance (the group pauses). Lag = end offset − committed offset.',
-  kafka_sb_l5_try: 'Send 5 a few times, add consumers until there are 5, make one slow, then add group "audit" and press Play.',
-  kafka_sb_l5_expect: 'With 3 partitions, two consumers are idle. The slow consumer\'s partition lag grows. "audit" reads everything from offset 0 with its own bookmarks and does not change billing\'s.',
-  kafka_sb_l6_name: 'Broker and cluster',
-  kafka_sb_l6_text: 'Partitions live on brokers (Kafka servers); several brokers form a cluster. Here every partition has a single copy (replication factor 1).',
-  kafka_sb_l6_try: 'Send a few messages with each key (acc-1 → P0, acc-2 → P1, acc-3 → P2), Kill broker 2, then send acc-2 again and press Step.',
-  kafka_sb_l6_expect: 'P1 lives only on broker 2, so writes to it fail and its reader stalls, while P0 and P2 keep working. One copy is not enough: week 18 adds replicas.',
-  // captions
-  kafka_sb_cap_level: 'Concept {n}: {name}. Read the box above, then try it.',
-  kafka_sb_cap_l1_ok: 'Request succeeded: billing was up, so the payment service waited for its answer and got it.',
-  kafka_sb_cap_l1_fail: 'Request failed (failures so far: {n}). Billing is down; the payment service must retry, store the work somewhere, or fail its own user.',
-  kafka_sb_cap_l1_step: 'Nothing to step: with a direct call there is no stored work to process later.',
-  kafka_sb_cap_full: 'This demo log is full; press Reset.',
-  kafka_sb_cap_hash: 'Key {key}: hash {h} % {n} = P{p}.',
-  kafka_sb_cap_nokey: 'No key, so the demo spreads messages round-robin (P{p}). Real producers fill a batch for one partition, then switch ("sticky").',
-  kafka_sb_cap_send_down: 'Write failed: P{p} lives only on broker {b}, which is down. A real producer buffers and retries until delivery.timeout.ms, then reports an error.',
-  kafka_sb_cap_sent: 'Message #{n} appended to P{p} at offset {o}. The producer is done; nobody had to be online to receive it.',
-  kafka_sb_cap_burst: '{n} messages sent. Last one:',
-  kafka_sb_cap_step: 'Step: {n} message(s) processed. Each reader takes the message at its bookmark, processes it and moves the bookmark forward (commit). Billing lag now: {lag}.',
-  kafka_sb_cap_stopped: 'Billing is stopped, so nothing is consumed. The {lag} waiting message(s) are safe in the log.',
-  kafka_sb_cap_blocked: 'Some readers are stuck: their partition\'s broker is down. Billing lag: {lag}.',
-  kafka_sb_cap_waiting: 'Nothing was processed this step (slow or idle readers). Billing lag: {lag}.',
-  kafka_sb_cap_idle: 'Nothing to process: every bookmark is at the end of its lane (lag 0). Send more messages.',
-  kafka_sb_cap_slowskip: 'The slow consumer only processes every third step, so its lag grows.',
-  kafka_sb_cap_stop: 'Billing stopped. New messages will wait in the log (lag: {lag}).',
-  kafka_sb_cap_start: 'Billing started. Press Step or Play: it resumes at its bookmark and works through the {lag} waiting message(s).',
-  kafka_sb_cap_rewind: 'Billing\'s bookmarks moved back to offset 0. The messages are still in the log, so the next steps replay {lag} message(s). (In real Kafka: kafka-consumer-groups.sh --reset-offsets.)',
-  kafka_sb_cap_key: 'Next messages carry key {key}: hash {h} % {n} = P{p}. Every message with this key goes to the same lane.',
-  kafka_sb_cap_key_none: 'Next messages have no key: they are spread over partitions and have no order relative to each other.',
-  kafka_sb_cap_addpart: 'Now {n} partitions. hash % {n} changes the result for some keys ({list}). Old messages stay where they were; new ones go to the new lane, so per-key order across the two lanes is gone.',
-  kafka_sb_cap_addc: 'billing-{id} joins the group: rebalance. All members pause while partitions are reassigned.',
-  kafka_sb_cap_idlec: 'There are more consumers than partitions ({p}): the extra members get nothing and stay idle.',
-  kafka_sb_cap_rmc: 'billing-{id} leaves: rebalance. Its partitions move to the remaining members, who resume from the committed offsets.',
-  kafka_sb_cap_slow_on: 'billing-{id} is now slow (e.g. a slow database call). Watch its partitions\' lag in the table.',
-  kafka_sb_cap_slow_off: 'billing-{id} is back to normal speed.',
-  kafka_sb_cap_groupb_on: 'Group "audit" subscribes. It has no committed offsets yet, so it starts from the earliest offset and keeps its own bookmarks. Billing is unaffected.',
-  kafka_sb_cap_groupb_off: 'Group "audit" removed. Billing\'s offsets did not change.',
-  kafka_sb_cap_broker_down: 'Broker {b} is down. It was the only copy of {list}: those partitions are offline for writes and reads until it returns.',
-  kafka_sb_cap_broker_up: 'Broker {b} is back; {list} are online again and stalled readers continue from their bookmarks.',
-  kafka_sb_cap_rebal_wait: 'Rebalancing: billing consumers are paused while partitions are reassigned. Lag: {lag}.',
-  kafka_sb_cap_rebal_done: 'Rebalance finished: each partition has a new owner. Lag: {lag}. Press Step to continue.',
-  kafka_sb_cap_play: 'Playing: one step per tick. Press Pause to stop.',
-  kafka_sb_cap_pause: 'Paused. Press Step to advance by hand.',
-  kafka_sb_cap_reset: 'This concept was reset to an empty state.',
-  kafka_sb_cap_speed: 'Speed: {s}.',
-  // journey chrome
-  kafka_jr_title: 'Kafka end to end — journey, concept map, diagnose',
-  kafka_jr_try: 'Start in Journey: press Step to follow one message through every station, then Reset, change one setting or inject one fault, and run it again.',
-  kafka_jr_expect: 'The banner names the outcome (ok / lost / duplicated / reordered / rejected / offline) and the concept responsible.',
-  kafka_jr_mode_journey: 'Journey of one message', kafka_jr_mode_map: 'Concept map', kafka_jr_mode_diagnose: 'Diagnose',
-  kafka_jr_intro_journey: 'Message #2 for account acc-1 travels producer → leader → followers → consumer. Message #1 of the same account is already in the log. Settings lock once the journey starts; Reset keeps them.',
-  kafka_jr_try_journey: 'Set acks = 1, Step until "ack" is done, then press Kill leader. Reset, set acks = all and repeat.',
-  kafka_jr_expect_journey: 'acks = 1: the producer was told "saved", the new leader never had the copy → LOST. acks = all: no ack yet, the producer retries on the new leader → OK.',
-  kafka_jr_intro_map: 'Every concept from weeks 17–18 and how they relate. Click a concept (or use the buttons below) to see its definition and its relations, or press Step to reveal the relations one by one.',
-  kafka_jr_try_map: 'Click "high watermark", then "ISR", then "committed offset".',
-  kafka_jr_expect_map: 'You can say each relation as a sentence, e.g. "ISR determines the high watermark".',
-  kafka_jr_intro_diagnose: 'Pick a production symptom. Each Step highlights the next concept to check, in the order an experienced engineer would check it, with the question to ask.',
-  kafka_jr_try_diagnose: 'Pick "Loss when a broker dies" and Step through all checks.',
-  kafka_jr_expect_diagnose: 'Producer settings first (acks, min.insync.replicas), then replication state, then the consumer side.',
-  kafka_jr_settings: 'Settings', kafka_jr_locked: 'locked during the journey (Reset to change)',
-  kafka_jr_set_keyOn: 'Message key', kafka_jr_key_on: 'accountId', kafka_jr_key_off: 'none',
-  kafka_jr_set_order: 'Consumer commits', kafka_jr_order_after: 'after processing', kafka_jr_order_before: 'before processing',
-  kafka_jr_set_crash: 'Consumer crashes between the two', kafka_jr_set_slow: 'Processing > max.poll.interval.ms',
-  kafka_jr_on: 'on', kafka_jr_off: 'off',
-  kafka_jr_faults: 'Inject a fault (any time)', kafka_jr_kill_leader: 'Kill leader broker', kafka_jr_kill_follower: 'Kill a follower', kafka_jr_kill_consumer: 'Kill consumer',
-  kafka_jr_stations: 'Stations',
-  kafka_jr_st_send: 'send', kafka_jr_st_partition: 'partitioner', kafka_jr_st_append: 'leader append', kafka_jr_st_replicate: 'followers fetch',
-  kafka_jr_st_hw: 'HW advances', kafka_jr_st_ack: 'ack', kafka_jr_st_fetch: 'consumer fetch', kafka_jr_st_process: 'process',
-  kafka_jr_st_commit: 'commit offset', kafka_jr_st_done: 'outcome',
-  kafka_jr_replicas: 'Partition P{p}: replicas on 3 brokers (replication factor 3)',
-  kafka_jr_msg: 'msg #2 (account acc-1), key: {k}', kafka_jr_p_ready: 'ready', kafka_jr_p_waiting: 'waiting for ack', kafka_jr_p_acked: 'ack received', kafka_jr_p_error: 'got an error',
-  kafka_jr_dead: 'dead', kafka_jr_group: 'Consumer group "ledger"', kafka_jr_crashed: 'crashed', kafka_jr_owns: 'owns P{p}', kafka_jr_standby: 'standby (no partition)',
-  kafka_jr_ledger: 'Side effect', kafka_jr_applied: 'payment applied {n}×', kafka_jr_committed: 'committed offset',
-  kafka_jr_cause: 'responsible concept',
-  kafka_jr_out_ok: 'OK: delivered once, in order', kafka_jr_out_lost: 'LOST', kafka_jr_out_dup: 'DUPLICATED: applied twice',
-  kafka_jr_out_reordered: 'REORDERED', kafka_jr_out_rejected: 'REJECTED: producer got an error (nothing silently lost)', kafka_jr_out_offline: 'OFFLINE: partition unavailable',
-  kafka_jr_c_acks: 'acks', kafka_jr_c_minisr: 'min.insync.replicas', kafka_jr_c_commit: 'committed offset', kafka_jr_c_maxpoll: 'max.poll.interval.ms',
-  kafka_jr_c_key: 'key', kafka_jr_c_replica: 'replication.factor',
-  kafka_jr_fix_ok_none: 'Every station did its job. Now Reset and break one thing.',
-  kafka_jr_fix_lost_acks: 'The ack came before any follower had a copy. Fix: acks=all (plus min.insync.replicas=2).',
-  kafka_jr_fix_lost_minisr: 'acks=all only waits for the replicas currently in ISR; with min.insync.replicas=1 that can be the leader alone. Fix: min.insync.replicas=2 with replication.factor=3.',
-  kafka_jr_fix_lost_commit: 'The offset was committed before the work was done (at-most-once). Fix: commit after processing and make processing idempotent.',
-  kafka_jr_fix_dup_commit: 'Processed, then crashed before committing: the next owner re-reads from the last committed offset (at-least-once). Fix: an idempotent consumer (dedupe on a message id).',
-  kafka_jr_fix_dup_maxpoll: 'Processing took longer than max.poll.interval.ms, so the group removed the consumer and gave the partition away before the commit. Fix: fewer records per poll, faster processing, or a larger interval; plus an idempotent consumer.',
-  kafka_jr_fix_reordered_key: 'Without a key, #1 and #2 of the same account landed in different partitions, read by different consumers: #2 was applied before #1. Fix: key = accountId.',
-  kafka_jr_fix_rejected_minisr: 'ISR had fewer members than min.insync.replicas, so the write was refused (NotEnoughReplicas). You lose availability, not data; the producer can retry later.',
-  kafka_jr_fix_offline_replica: 'No replica in ISR is alive. With unclean.leader.election.enable=false Kafka waits for one to return instead of electing a stale copy. Fix: more replicas on independent machines.',
-  kafka_jr_cap_mode_journey: 'Journey mode. Press Step to send message #2 for acc-1.',
-  kafka_jr_cap_mode_map: 'Concept map. Click a concept or press Step to reveal relations one by one.',
-  kafka_jr_cap_mode_diagnose: 'Diagnose mode. Pick a symptom, then press Step.',
-  kafka_jr_cap_over: 'This journey is over. Press Reset (your settings are kept) to run it again.',
-  kafka_jr_cap_locked: 'Settings are locked while the journey runs. Press Reset to change them.',
-  kafka_jr_cap_set: '{k} = {v}. Press Step to start the journey.',
-  kafka_jr_cap_send: 'The producer calls send(). The record goes into a batch in the producer\'s memory; nothing is on a broker yet.',
-  kafka_jr_cap_part_key: 'Partitioner: key acc-1 → hash % partitions → P1, the same partition as message #1, so the two stay in order.',
-  kafka_jr_cap_part_nokey: 'Partitioner: no key, so the producer picks a partition by batch: P2. Message #1 of the same account is in P0.',
-  kafka_jr_cap_append: 'Broker {b} (the leader of this partition) appends the record to the active segment of its log at offset 1.',
-  kafka_jr_cap_repl: 'Followers {list} fetch from the leader and append the same record at the same offset.',
-  kafka_jr_cap_repl_none: 'No live follower is in ISR, so nobody copies the record. Only the leader has it.',
-  kafka_jr_cap_hw: 'All {n} ISR members ({list}) have offset 1, so the high watermark moves past it. Only now can consumers read it.',
-  kafka_jr_cap_ack1: 'acks=1: the leader acknowledges right after its own append. The followers have not copied it yet, but the producer already believes it is safe.',
-  kafka_jr_cap_ackall: 'acks=all: the leader acknowledges now that every ISR member has the record (it is below the high watermark).',
-  kafka_jr_cap_fetch: 'Consumer c{c}, which owns this partition in its group, fetches from its committed offset (1) up to the high watermark and receives #2.',
-  kafka_jr_cap_proc: 'c{c} processes #2: the payment is applied to the ledger (applied {n}×).',
-  kafka_jr_cap_proc_again: 'c{c} processes #2 again: applied {n}×. Kafka delivered it twice because its offset was never committed.',
-  kafka_jr_cap_slow_dup: 'Processing took longer than max.poll.interval.ms: c{c} is removed from the group, a rebalance gives the partition to c{c2}, and c{c}\'s commit will be rejected. c{c2} starts from the last committed offset.',
-  kafka_jr_cap_slow_safe: 'Processing was slow and c{c} was removed from the group (rebalance to c{c2}), but the offset had already been committed, so c{c2} does not re-read #2.',
-  kafka_jr_cap_crash_dup: 'c{c} crashes after processing but before committing. After the rebalance c{c2} starts from the last committed offset, which still points at #2.',
-  kafka_jr_cap_commit: 'c{c} commits offset 2 for its group (to __consumer_offsets): "next time, start after #2".',
-  kafka_jr_cap_crash_lost: 'c{c} crashes after committing but before processing. c{c2} takes over at the committed offset 2, so #2 is never processed.',
-  kafka_jr_cap_done: 'Journey complete.',
-  kafka_jr_cap_rej_before: 'acks=all, but ISR has {isr} member(s) and min.insync.replicas is {min}: the leader refuses the write (NotEnoughReplicas).',
-  kafka_jr_cap_rej_after: 'ISR shrank to {isr} after the append, below min.insync.replicas = {min}: the producer gets NotEnoughReplicasAfterAppend. The record may be in the log, so a retry needs the idempotent producer to avoid a duplicate.',
-  kafka_jr_cap_lost_only: 'Broker {b} died and it held the only in-sync copy, which had already been acknowledged.',
-  kafka_jr_cap_offline: 'Broker {b} died and no in-sync replica is left: the partition is offline. The producer\'s record was never acknowledged, so it knows it failed.',
-  kafka_jr_cap_lost_acks1: 'Leader broker {old} died. Broker {b} becomes leader without the record and the other replicas truncate to match it. The producer had already been acknowledged.',
-  kafka_jr_cap_retry: 'Leader broker {old} died before followers copied the record. Broker {b} becomes leader without it, but the producer has no ack yet, so it refreshes metadata and retries on broker {b}. The idempotent producer makes the retry safe.',
-  kafka_jr_cap_failover: 'Leader broker {old} died. Broker {b}, an ISR member, becomes leader; it already has everything below the high watermark.',
-  kafka_jr_cap_kill_follower: 'Broker {b} died. After replica.lag.time.max.ms the leader drops it from ISR: ISR now has {n} member(s) (min.insync.replicas = {min}).',
-  kafka_jr_cap_killc_dup: 'c{c} died after processing, before committing. c{c2} takes over at the old committed offset and will process #2 again.',
-  kafka_jr_cap_killc_lost: 'c{c} died after committing, before processing. c{c2} starts after #2: it is skipped.',
-  kafka_jr_cap_killc_safe: 'c{c} died. A rebalance moves the partition to c{c2}, which continues from the committed offset. Nothing processed was left uncommitted, so no harm.',
-  kafka_jr_cap_reset_j: 'Journey reset with the same settings. Press Step.',
-  kafka_jr_cap_reset_m: 'Map reset. Press Step or click a concept.',
-  kafka_jr_cap_reset_d: 'Diagnose reset. Pick a symptom.',
-  kafka_jr_cap_map_all: 'All relations shown. Click a concept to focus on it, or Reset.',
-  kafka_jr_cap_edge: 'Relation {n}/{total}:',
-  kafka_jr_cap_pick: 'Pick a symptom first.',
-  kafka_jr_cap_diag_done: 'All checks shown for this symptom. Pick another or Reset.',
-  kafka_jr_cap_sym: 'Symptom: {s}. Press Step for the first thing to check.',
-  kafka_jr_symptom: 'Symptom:', kafka_jr_press_step: 'Press Step to see the first check.',
-  kafka_jr_map_aria: 'Concept map of Kafka terms and their relations',
-  kafka_jr_sym_order: 'Messages out of order', kafka_jr_sym_lag: 'Lag keeps growing', kafka_jr_sym_loss: 'Loss when a broker dies',
-  kafka_jr_sym_rebal: 'Constant rebalancing', kafka_jr_sym_dup: 'Duplicates',
-  // nodes
-  kafka_jr_n_producer: 'producer', kafka_jr_n_key: 'key', kafka_jr_n_acks: 'acks', kafka_jr_n_minisr: 'min.insync', kafka_jr_n_topic: 'topic',
-  kafka_jr_n_partition: 'partition', kafka_jr_n_replica: 'replica', kafka_jr_n_isr: 'ISR', kafka_jr_n_hw: 'high watermark', kafka_jr_n_broker: 'broker',
-  kafka_jr_n_offset: 'offset', kafka_jr_n_leader: 'leader', kafka_jr_n_follower: 'follower', kafka_jr_n_dlq: 'DLT / DLQ', kafka_jr_n_consumer: 'consumer',
-  kafka_jr_n_group: 'consumer group', kafka_jr_n_commit: 'committed offset', kafka_jr_n_lag: 'lag', kafka_jr_n_rebalance: 'rebalance',
-  kafka_jr_def_producer: 'Client that sends records; chooses the partition and decides how long to wait for acknowledgement.',
-  kafka_jr_def_key: 'Optional value on a record; hash(key) % partitions picks the partition, so equal keys stay in order.',
-  kafka_jr_def_acks: 'Producer setting: 0 = no wait, 1 = leader wrote it, all = every ISR member has it.',
-  kafka_jr_def_minisr: 'min.insync.replicas: with acks=all, the write is refused if ISR is smaller than this.',
-  kafka_jr_def_topic: 'Named stream of records; a logical name over its partitions.',
-  kafka_jr_def_partition: 'One ordered, append-only log. Unit of ordering, parallelism and replication.',
-  kafka_jr_def_replica: 'A copy of a partition on one broker; replication.factor says how many exist.',
-  kafka_jr_def_isr: 'In-sync replicas: the leader plus followers that are caught up (within replica.lag.time.max.ms).',
-  kafka_jr_def_hw: 'Offset up to which every ISR member has the data. Consumers only read below it; it is what survives a failover.',
-  kafka_jr_def_broker: 'A Kafka server. Hosts replicas of many partitions; leader for some, follower for others.',
-  kafka_jr_def_offset: 'Position of a record in a partition: 0, 1, 2… never reused.',
-  kafka_jr_def_leader: 'The replica that takes all writes and serves reads for a partition.',
-  kafka_jr_def_follower: 'A replica that keeps fetching from the leader so it can take over.',
-  kafka_jr_def_dlq: 'Dead-letter topic: where a record that keeps failing is parked so the partition can move on.',
-  kafka_jr_def_consumer: 'Client that polls records from its assigned partitions and processes them.',
-  kafka_jr_def_group: 'Consumers sharing a group.id. Each partition goes to exactly one member; each group has its own offsets.',
-  kafka_jr_def_commit: 'The offset a group has saved per partition: where a new owner resumes after a restart or rebalance.',
-  kafka_jr_def_lag: 'End offset minus committed offset: how far a group is behind on a partition.',
-  kafka_jr_def_rebalance: 'Reassigning partitions when a member joins, leaves or misses its deadlines; consumption pauses meanwhile.',
-  // edges
-  kafka_jr_e_has_many: 'has many', kafka_jr_e_writes_to: 'writes to', kafka_jr_e_attaches: 'attaches a', kafka_jr_e_decides: 'decides the',
-  kafka_jr_e_numbers: 'numbers records by', kafka_jr_e_copied_as: 'is copied as', kafka_jr_e_hosts: 'hosts', kafka_jr_e_one_is: 'one is the',
-  kafka_jr_e_others_are: 'the others are', kafka_jr_e_fetches_from: 'fetches from', kafka_jr_e_subset_of: 'is the caught-up subset of',
-  kafka_jr_e_determines: 'determines the', kafka_jr_e_waits_for: 'all = waits for every', kafka_jr_e_min_size: 'sets the minimum size of',
-  kafka_jr_e_marks: 'is the last safe', kafka_jr_e_splits: 'splits partitions among', kafka_jr_e_reads: 'reads a',
-  kafka_jr_e_stored_per: 'is stored per', kafka_jr_e_saves: 'saves an', kafka_jr_e_measured: 'is end offset minus the',
-  kafka_jr_e_lets_commit: 'lets you move past a poison record by advancing the', kafka_jr_e_reassigns: 'reassigns partitions in',
-  // diagnose questions
-  kafka_jr_dq_order_1: 'Is the key the entity id (accountId, orderId)? A null or random key spreads one entity over several partitions.',
-  kafka_jr_dq_order_2: 'Did the partition count change recently? hash % N sends some keys to a new partition while old records stay in the old one.',
-  kafka_jr_dq_order_3: 'Does the listener hand records to a thread pool, or use non-blocking retry topics (@RetryableTopic)? Both let later records overtake earlier ones.',
-  kafka_jr_dq_order_4: 'Producer retries with several requests in flight and idempotence off can reorder records. Is enable.idempotence=true?',
-  kafka_jr_dq_lag_1: 'Which partitions lag (kafka-consumer-groups.sh --describe)? One partition: a hot key or a stuck record. All partitions: consumers are too slow overall.',
-  kafka_jr_dq_lag_2: 'What does one record cost? Slow database or HTTP calls inside the listener usually dominate.',
-  kafka_jr_dq_lag_3: 'Are there idle members? Consumers (or concurrency) beyond the partition count add nothing.',
-  kafka_jr_dq_lag_4: 'Is more parallelism needed? Add partitions (mind key ordering) or process faster per record.',
-  kafka_jr_dq_lag_5: 'Are frequent rebalances pausing the group? Look for members joining and leaving in the logs.',
-  kafka_jr_dq_loss_1: 'Producer acks=all? With acks=1 a leader crash can drop records that were already acknowledged.',
-  kafka_jr_dq_loss_2: 'min.insync.replicas = 2 with replication.factor = 3? Otherwise acks=all may mean "the leader alone".',
-  kafka_jr_dq_loss_3: 'Was ISR shrinking before the crash (under-replicated partitions)? Find out why followers fell behind.',
-  kafka_jr_dq_loss_4: 'unclean.leader.election.enable=false? Electing an out-of-sync replica cuts the log back to what it had.',
-  kafka_jr_dq_loss_5: 'Is it really consumer-side loss? Committing before processing, or async hand-off with auto-commit, skips records.',
-  kafka_jr_dq_rebal_1: 'What triggers it? Logs say whether members left (shutdown, crash), timed out, or new members joined.',
-  kafka_jr_dq_rebal_2: 'Does processing one poll\'s records take longer than max.poll.interval.ms? Lower max.poll.records or speed up the work. Heartbeats missed (session.timeout.ms) point to GC pauses or network trouble instead.',
-  kafka_jr_dq_rebal_3: 'Rolling deploys? Static membership (group.instance.id) and the cooperative-sticky assignor reduce the churn.',
-  kafka_jr_dq_rebal_4: 'After each rebalance, do you see CommitFailedException and reprocessing? That is the cost: duplicates.',
-  kafka_jr_dq_dup_1: 'Commit after processing means a crash between the two replays records: expected with at-least-once.',
-  kafka_jr_dq_dup_2: 'Were partitions revoked before their offsets were committed (rebalance mid-batch)?',
-  kafka_jr_dq_dup_3: 'Can the producer write the same record twice on retry? enable.idempotence=true removes producer-side duplicates.',
-  kafka_jr_dq_dup_4: 'Is processing idempotent? Dedupe on a message or business id (unique constraint, inbox table) inside the same transaction as the effect.',
+kfI18n('kfv_', {
+  click: ['click <b>{b}</b>.', 'bấm <b>{b}</b>.'],
+  click_brk: ['click <b>{b}</b>, then predict the result.', 'bấm <b>{b}</b>, rồi đoán kết quả.'],
+  done: ['Done. Tap any part for its meaning, or press <b>↺ Reset</b>.', 'Xong. Chạm vào từng phần để xem nghĩa, hoặc bấm <b>↺ Đặt lại</b>.'],
+  pick: ['pick what you think will happen.', 'chọn điều bạn nghĩ sẽ xảy ra.'],
+  watch: ['watch the diagram.', 'xem sơ đồ.'],
+  predict: ['What will happen?', 'Điều gì sẽ xảy ra?'],
+  right: ['🎯 You predicted it.', '🎯 Bạn đoán đúng.'],
+  wrong: ['Not quite: the answer was “{a}”.', 'Chưa đúng: đáp án là “{a}”.'],
+  score: ['🎯 {ok}/{n} predicted', '🎯 đoán đúng {ok}/{n}'],
+  swipe: ['↔ Swipe to see the whole diagram', '↔ Vuốt ngang để xem cả sơ đồ'],
+  close: ['Close', 'Đóng'],
+  t_producer: ['<b>Producer</b> — the app that sends messages into Kafka.', '<b>Producer</b> — app gửi message vào Kafka.'],
+  t_consumer: ['<b>Consumer</b> — the app that reads messages and does the work.', '<b>Consumer</b> — app đọc message và làm việc thật.'],
+  t_log: ['<b>Log</b> — messages appended in order and kept. Reading deletes nothing.', '<b>Log</b> — message ghi nối tiếp theo thứ tự và được giữ lại. Đọc không xóa gì.'],
+  t_offset: ['<b>Offset</b> — a message’s line number inside its partition.', '<b>Offset</b> — số thứ tự dòng của message trong partition.'],
+  t_bookmark: ['<b>Committed offset</b> — a reader’s bookmark: the next offset it will read.', '<b>Committed offset</b> — bookmark của người đọc: offset sẽ đọc tiếp.'],
+  t_topic: ['<b>Topic</b> — a named stream, like <i>payments</i>, split into partitions.', '<b>Topic</b> — một luồng có tên, như <i>payments</i>, chia thành các partition.'],
+  t_partition: ['<b>Partition</b> — one ordered lane of a topic. One reader per group.', '<b>Partition</b> — một làn có thứ tự của topic. Mỗi group một người đọc.'],
+  t_key: ['<b>Key</b> — e.g. account id. Same key, same partition.', '<b>Key</b> — ví dụ account id. Cùng key thì cùng partition.'],
+  t_partitioner: ['<b>Partitioner</b> — picks the lane: hash(key) % number of partitions.', '<b>Partitioner</b> — chọn làn: hash(key) % số partition.'],
+  t_group: ['<b>Consumer group</b> — apps sharing work. Each lane goes to one member.', '<b>Consumer group</b> — nhóm app chia việc. Mỗi làn giao cho một thành viên.'],
+  t_rebalance: ['<b>Rebalance</b> — lanes are reassigned when a member joins or leaves.', '<b>Rebalance</b> — chia lại làn khi có thành viên vào hoặc rời group.'],
+  t_lag: ['<b>Lag</b> — written but not yet read: end offset minus committed.', '<b>Lag</b> — đã ghi nhưng chưa đọc: end offset trừ committed.'],
+  t_broker: ['<b>Broker</b> — one Kafka server. A cluster has several.', '<b>Broker</b> — một server Kafka. Cluster có nhiều broker.'],
+  t_leader: ['<b>Leader</b> — the replica that takes all writes and reads.', '<b>Leader</b> — bản sao nhận mọi lệnh ghi và đọc.'],
+  t_follower: ['<b>Follower</b> — copies the leader. Takes over if the leader dies.', '<b>Follower</b> — chép theo leader. Thay leader khi leader chết.'],
+  t_hw: ['<b>High watermark</b> — the offset every in-sync copy has. Readers stop here.', '<b>High watermark</b> — offset mà mọi bản sao in-sync đều có. Người đọc dừng ở đây.'],
+  t_acks: ['<b>acks</b> — when the producer hears “saved”: 1 = leader only, all = every ISR copy.', '<b>acks</b> — lúc producer nhận “đã lưu”: 1 = chỉ leader, all = mọi bản ISR.'],
+  t_commit: ['<b>Commit</b> — save the bookmark after the work is done.', '<b>Commit</b> — lưu bookmark sau khi làm xong việc.'],
+  t_db: ['<b>Side effect</b> — the real work, e.g. charging a card in the database.', '<b>Side effect</b> — việc thật, ví dụ trừ tiền thẻ trong database.'],
+  t_poison: ['<b>Poison message</b> — fails every time it is processed.', '<b>Poison message</b> — message lần nào xử lý cũng lỗi.'],
+  t_dlt: ['<b>Dead-letter topic</b> — a parking lot for messages that keep failing.', '<b>Dead-letter topic</b> — bãi đỗ cho message cứ xử lý là lỗi.'],
+})
+
+// ═════════════════════════════════════════════════════════════
+// 1. VIZ["kafka-log"] — why a log: direct call dies, the log keeps messages, bookmark, replay
+// ═════════════════════════════════════════════════════════════
+kfI18n('kf1_', {
+  title: ['Kafka 1 · Why a log', 'Kafka 1 · Vì sao cần log'],
+  goal: ['See why a log survives an outage that kills a direct call.', 'Xem vì sao log sống sót sự cố làm chết lời gọi trực tiếp.'],
+  s0: ['Call directly', 'Gọi trực tiếp'], s1: ['Billing goes down', 'Billing chết'], s2: ['Add a log', 'Thêm log'], s3: ['Billing returns', 'Billing quay lại'], s4: ['Replay from 0', 'Replay từ 0'],
+  b_send: ['Send payment', 'Gửi payment'], b_kill: ['Billing goes down', 'Cho billing chết'], b_log: ['Put a log between', 'Đặt log ở giữa'],
+  b_fill: ['Send 3 payments', 'Gửi 3 payment'], b_up: ['Bring billing back', 'Bật lại billing'], b_read: ['Billing reads', 'Billing đọc'],
+  b_brk: ['💥 Break it: fee bug, replay', '💥 Phá: lỗi phí, cần replay'],
+  pay: ['Payments', 'Payments'], producer: ['producer', 'producer'], billing: ['Billing', 'Billing'],
+  down: ['✕ DOWN', '✕ CHẾT'], ndone: ['✓ {n} done', '✓ xong {n}'], nfail: ['✕ {n} failed', '✕ lỗi {n}'],
+  direct: ['direct call', 'gọi trực tiếp'], logl: ['LOG · TOPIC payments', 'LOG · TOPIC payments'], bm: ['billing', 'billing'],
+  c_start: ['Payments calls billing directly for every payment.', 'Payments gọi thẳng billing cho mỗi payment.'],
+  c_call: ['A <b>direct call</b>: payments waits until billing answers. Both must be up.', '<b>Gọi trực tiếp</b>: payments chờ billing trả lời. Cả hai phải sống.'],
+  c_kill: ['Billing crashed at 2am. Payments still has customers to charge.', 'Billing chết lúc 2 giờ sáng. Payments vẫn còn khách cần trừ tiền.'],
+  c_fail: ['Billing is down, so the call <b>fails</b>. The payment must retry, or it is lost.', 'Billing chết nên lời gọi <b>thất bại</b>. Payment phải retry, không thì mất.'],
+  c_log: ['A <b>log</b> now sits between them. Payments appends; nobody waits for billing.', 'Giờ có <b>log</b> ở giữa. Payments ghi nối vào; không ai chờ billing.'],
+  c_fill: ['Each message got an <b>offset</b>, its line number. Billing is down, yet nothing is lost.', 'Mỗi message có một <b>offset</b>, là số dòng. Billing chết mà không mất gì.'],
+  c_up: ['Billing is back. Its <b>bookmark</b> (committed offset) says: next read is offset 0.', 'Billing quay lại. <b>Bookmark</b> (committed offset) nói: đọc tiếp offset 0.'],
+  c_read: ['Billing caught up. Messages <b>stay in the log</b>; only the bookmark moved.', 'Billing đã đọc kịp. Message <b>vẫn nằm trong log</b>; chỉ bookmark di chuyển.'],
+  q: ['A fee bug: billing must re-read all 3 payments.', 'Lỗi tính phí: billing phải đọc lại cả 3 payment.'],
+  o0: ['Replay works: the log kept them', 'Replay được: log vẫn giữ'], o1: ['They are gone: read means deleted', 'Mất rồi: đọc là xóa'],
+  v: ['<b>Replay</b> = move the bookmark back to 0. A queue had already deleted them.', '<b>Replay</b> = kéo bookmark về 0. Queue thì đã xóa chúng rồi.'],
+  cq: ['Queue', 'Queue'], cqs: ['message deleted after read', 'message bị xóa sau khi đọc'], cl: ['Log', 'Log'], cls: ['message stays, bookmark moves', 'message ở lại, bookmark di chuyển'],
+  empty: ['nothing left to replay', 'không còn gì để replay'],
+})
+VIZ['kafka-log'] = function(el){
+  const W = 640, H = 200
+  const AMT = ['€10', '€25', '€7']
+  let S
+  const U = kfUI(el, { title: t('kf1_title'), goal: t('kf1_goal'), w: W, h: H, minW: 500,
+    steps: ['kf1_s0', 'kf1_s1', 'kf1_s2', 'kf1_s3', 'kf1_s4'], on: act, reset: init })
+  U.PH = {
+    call: { s: 0, a: [['send', t('kf1_b_send'), 'p']] },
+    down: { s: 1, a: [['kill', t('kf1_b_kill'), 'p']] },
+    down2: { s: 1, a: [['send2', t('kf1_b_send'), 'p']] },
+    addlog: { s: 2, a: [['log', t('kf1_b_log'), 'p']] },
+    fill: { s: 2, a: [['fill', t('kf1_b_fill'), 'p']] },
+    up: { s: 3, a: [['up', t('kf1_b_up'), 'p']] },
+    read: { s: 3, a: [['read', t('kf1_b_read'), 'p']] },
+    brk: { s: 4, a: [['brk', t('kf1_b_brk'), 'px']] },
+    done: { s: 5, a: [] },
+  }
+  const LX = 166, LY = 84
+  function draw(){
+    let s = ''
+    s += prod(16, 70, 96, 60, t('kf1_pay'), t('kf1_producer'))
+    if (S.fail) s += tx(64, 150, t('kf1_nfail', { n: S.fail }), 'bad', 'middle')
+    if (!S.log) {
+      s += arrow(U.uid, 112, 100, 552, 100, S.up ? 'n' : 'r', !S.up)
+      s += tx(332, 92, t('kf1_direct'), 'sub', 'middle')
+    } else {
+      s += arrow(U.uid, 112, 100, 148, 100)
+      s += arrow(U.uid, 500, 100, 552, 100, S.up ? 'n' : 'r', !S.up)
+      s += `<g class="${S.logPop ? 'kfv-pop' : ''}">` + topic(150, 40, 350, 106, t('kf1_logl'), 'log')
+      const cells = S.cells.map((c, i) => c ? { k: 'N', txt: AMT[i], pop: c.pop } : null)
+      S.cells.forEach(c => { if (c) c.pop = false })
+      s += lane(LX, LY, { n: 8, cells, label: '', lw: 34, t: 'offset', marks: S.up && S.bmShow ? [{ at: S.bm, g: 'c', txt: t('kf1_bm'), glow: S.bmGlow }] : [] }) + '</g>'
+      S.logPop = false; S.bmGlow = false
+    }
+    s += cons(588, 100, 32, t('kf1_billing'), { cls: S.up ? '' : 'down', sub: S.up ? (S.done ? t('kf1_ndone', { n: S.done }) : '') : t('kf1_down'), subCls: S.up ? 'good' : 'bad', id: 'bill' })
+    U.draw(s)
+    if (S.cmp) {
+      const q = AMT.map((a, i) => mc(a, i < S.done ? 'gone' : '')).join('')
+      const l = AMT.map(a => mc(a)).join('')
+      U.under(`<div class="kfv-cmp"><div class="kfv-cp${S.replayed ? ' lose' : ''}"><h5>${t('kf1_cq')}</h5><p>${t('kf1_cqs')}</p><div class="kfv-mini">${q}${S.replayed ? ` <span class="kfv-res bad">✕ ${t('kf1_empty')}</span>` : ''}</div></div><div class="kfv-cp${S.replayed ? ' win' : ''}"><h5>${t('kf1_cl')}</h5><p>${t('kf1_cls')}</p><div class="kfv-mini">${l} <span class="kfv-mk">⚑ ${t('kf1_bm')} @${S.bm}</span></div></div></div>`)
+    }
+  }
+  function init(){
+    S = { log: false, up: true, cells: Array(8).fill(null), n: 0, bm: 0, bmShow: false, done: 0, fail: 0, cmp: false, replayed: false }
+    draw(); U.go('call'); U.cap(t('kf1_c_start'))
+  }
+  const P = [112, 100], B = [556, 100]
+  const toCell = i => [P, [150, 100], cellC(LX, LY, i)]
+  const fromCell = i => [cellC(LX, LY, i), [500, 100], B]
+  async function readAll(){
+    for (let i = S.bm; i < S.n; i++) {
+      await U.fly(fromCell(i), 'N', AMT[i], 520)
+      S.bm = i + 1; S.done = Math.max(S.done, i + 1); S.bmGlow = true; draw()
+    }
+  }
+  async function act(k){
+    if (k === 'send') {
+      await U.fly([P, B], 'N', '€', 700)
+      S.done++; draw(); U.glow('[data-id="bill"]'); U.cap(t('kf1_c_call')); U.go('down')
+    } else if (k === 'kill') {
+      S.up = false; draw(); U.glow('[data-id="bill"]'); U.cap(t('kf1_c_kill')); U.go('down2')
+    } else if (k === 'send2') {
+      await U.fly([P, [540, 100]], 'N', '€', 650)
+      await U.fly([[540, 100], [540, 100]], 'X', '✕', 350)
+      S.fail++; S.done = 0; draw(); U.cap(t('kf1_c_fail')); U.go('addlog')
+    } else if (k === 'log') {
+      S.log = true; S.logPop = true; draw(); U.cap(t('kf1_c_log')); U.go('fill')
+      U.bubble('log')
+    } else if (k === 'fill') {
+      for (let i = 0; i < 3; i++) {
+        await U.fly(toCell(i), 'N', AMT[i], 500)
+        S.cells[i] = { pop: true }; S.n = i + 1; draw()
+      }
+      U.cap(t('kf1_c_fill')); U.go('up'); U.bubble('offset')
+    } else if (k === 'up') {
+      S.up = true; S.bmShow = true; S.bmGlow = true; draw(); U.glow('[data-id="bill"]'); U.cap(t('kf1_c_up')); U.go('read')
+      U.bubble('bookmark')
+    } else if (k === 'read') {
+      S.cmp = true; draw()
+      await readAll()
+      U.cap(t('kf1_c_read')); U.go('brk')
+    } else if (k === 'brk') {
+      const ok = await U.ask(t('kf1_q'), [t('kf1_o0'), t('kf1_o1')], 0)
+      S.bm = 0; S.bmGlow = true; S.replayed = true; draw()
+      await U.wait(450)
+      await readAll()
+      U.verdict('ok', t('kf1_v')); U.cap(t('kf1_v')); U.go('done')
+      void ok
+    }
+  }
+  init()
+  U.auto([['send', 1500], ['kill', 1300], ['send2', 1700], ['log', 1500], ['fill', 2300], ['up', 1500], ['read', 2300]])
 }
 
-const KF_VI = {
-  kafka_term_sync: 'sync call', kafka_term_buffer: 'buffer (bộ đệm)', kafka_term_producer: 'producer', kafka_term_topic: 'topic',
-  kafka_term_message: 'message', kafka_term_offset: 'offset', kafka_term_replay: 'replay', kafka_term_partition: 'partition',
-  kafka_term_key: 'key', kafka_term_consumer: 'consumer', kafka_term_group: 'consumer group', kafka_term_rebalance: 'rebalance',
-  kafka_term_lag: 'lag', kafka_term_broker: 'broker', kafka_term_cluster: 'cluster',
-  kafka_sb_title: 'Kafka sandbox — từng khái niệm một',
-  kafka_sb_try: 'Bắt đầu từ khái niệm 1, chỉ bấm Khái niệm tiếp khi điều ở dòng "Kỳ vọng" đã xảy ra. Mỗi lớp thêm đúng một ý vào cùng một bức tranh.',
-  kafka_sb_expect: 'Đến khái niệm 6 bạn giải thích được vì sao message phải chờ, nó nằm ở đâu, ai đọc nó, và một broker chết thì kéo theo những gì.',
-  kafka_sb_concept: 'Khái niệm {n}/{total}', kafka_sb_learned: 'Thuật ngữ đã học:',
-  kafka_sb_prev: 'Khái niệm trước', kafka_sb_next: 'Khái niệm tiếp',
-  kafka_sb_send_req: 'Gửi request', kafka_sb_send: 'Gửi message', kafka_sb_send5: 'Gửi 5', kafka_sb_rewind: 'Tua billing về offset 0',
-  kafka_sb_key_label: 'Key của message tiếp theo:', kafka_sb_nokey: 'không key', kafka_sb_nokey_short: 'không key', kafka_sb_addpart: '+ partition',
-  kafka_sb_hashline: 'partition = hash(key) % {n} (hash minh họa; Kafka dùng murmur2) → {map}',
-  kafka_sb_addc: '+ consumer', kafka_sb_groupb_on: 'Thêm group "audit"', kafka_sb_groupb_off: 'Bỏ group "audit"',
-  kafka_sb_payment: 'Payment service', kafka_sb_billing: 'Billing service', kafka_sb_http: 'gọi HTTP đồng bộ',
-  kafka_sb_appends: 'ghi nối vào', kafka_sb_up: 'đang chạy', kafka_sb_down: 'chết', kafka_sb_stop_b: 'Dừng billing', kafka_sb_start_b: 'Chạy billing',
-  kafka_sb_l1_counts: 'thành công: {ok} · thất bại: {fail}',
-  kafka_sb_lane: 'log', kafka_sb_empty: 'trống', kafka_sb_bm_a: 'billing', kafka_sb_bm_b: 'audit',
-  kafka_sb_on_broker: 'trên broker {b}', kafka_sb_offline: 'offline',
-  kafka_sb_group_a: 'Consumer group "billing"', kafka_sb_group_b: 'Consumer group "audit"', kafka_sb_rebalancing: 'đang rebalance, tạm dừng',
-  kafka_sb_removed: 'đã rời group', kafka_sb_idle: 'ngồi không (không có partition)', kafka_sb_slow: 'Cho chạy chậm', kafka_sb_fast: 'Chạy bình thường', kafka_sb_remove: 'Bỏ',
-  kafka_sb_cluster: 'Cluster (replication factor 1)', kafka_sb_hosts: 'chứa', kafka_sb_kill: 'Tắt', kafka_sb_restart: 'Bật lại',
-  kafka_sb_th_part: 'partition', kafka_sb_th_end: 'end offset', kafka_sb_th_comm_a: 'billing đã commit', kafka_sb_th_lag_a: 'lag của billing',
-  kafka_sb_th_comm_b: 'audit đã commit', kafka_sb_th_lag_b: 'lag của audit',
-  kafka_sb_l1_name: 'Vấn đề: gọi trực tiếp',
-  kafka_sb_l1_text: 'Payment service gọi billing đồng bộ cho mỗi giao dịch. Cả hai phải cùng sống ở cùng một thời điểm.',
-  kafka_sb_l1_try: 'Bấm Dừng billing, rồi bấm Gửi request vài lần.',
-  kafka_sb_l1_expect: 'Mọi request đều lỗi khi billing chết, và không có gì giữ lại việc cần làm để xử lý sau. Ta cần một buffer giữa hai service.',
-  kafka_sb_l2_name: 'Log: topic, message, offset',
-  kafka_sb_l2_text: 'Đặt một log ở giữa. Topic "payments" là một danh sách chỉ ghi thêm vào cuối; mỗi message nhận offset kế tiếp (o0, o1, …). Billing giữ một bookmark: offset tiếp theo nó sẽ đọc. Đọc không xóa gì cả.',
-  kafka_sb_l2_try: 'Dừng billing, bấm Gửi 5, chạy lại billing và bấm Bước vài lần. Sau đó bấm Tua billing về offset 0 rồi bấm Bước tiếp.',
-  kafka_sb_l2_expect: 'Message nằm chờ trong lúc billing chết và được xử lý đúng thứ tự sau đó. Tua lại thì chúng được replay: một queue xóa message khi đọc không làm được điều này.',
-  kafka_sb_l3_name: 'Partition: các làn song song',
-  kafka_sb_l3_text: 'Một log là một làn: trong một group chỉ một consumer được đọc nó. Vì thế topic được chia thành nhiều partition, mỗi partition là một log độc lập với offset riêng. Thứ tự chỉ tồn tại bên trong một partition.',
-  kafka_sb_l3_try: 'Bấm Gửi 5 vài lần và xem mỗi message rơi vào làn nào (chưa có key).',
-  kafka_sb_l3_expect: 'Message rải ra P0–P2. #1 và #2 nằm ở hai làn khác nhau, nên không có gì đảm bảo #1 được xử lý trước #2.',
-  kafka_sb_l4_name: 'Key → partition',
-  kafka_sb_l4_text: 'Producer có thể gắn key, ở đây là account id. partition = hash(key) % số partition, nên một key luôn rơi vào cùng một làn và giữ được thứ tự trong làn đó.',
-  kafka_sb_l4_try: 'Gửi vài message cho acc-2, vài cái cho acc-3, rồi vài cái không key. Sau đó bấm + partition và gửi acc-2 lần nữa.',
-  kafka_sb_l4_expect: 'Mọi message của acc-2 nằm cùng một làn, đúng thứ tự gửi. Sau + partition, acc-2 và acc-3 trỏ sang làn khác: message mới bị tách khỏi message cũ, nên thứ tự theo account không còn được đảm bảo.',
-  kafka_sb_l5_name: 'Consumer group',
-  kafka_sb_l5_text: 'Billing giờ chạy nhiều consumer chung một consumer group. Group chia partition: mỗi partition chỉ do đúng một thành viên đọc. Khi có thành viên vào hoặc rời group sẽ xảy ra rebalance (cả group tạm dừng). Lag = end offset − committed offset.',
-  kafka_sb_l5_try: 'Bấm Gửi 5 vài lần, thêm consumer cho đến khi có 5, cho một consumer chạy chậm, rồi thêm group "audit" và bấm Chạy.',
-  kafka_sb_l5_expect: 'Với 3 partition, hai consumer ngồi không. Lag ở partition của consumer chậm tăng dần. "audit" đọc mọi thứ từ offset 0 bằng bookmark riêng và không ảnh hưởng tới billing.',
-  kafka_sb_l6_name: 'Broker và cluster',
-  kafka_sb_l6_text: 'Partition nằm trên broker (server Kafka); nhiều broker tạo thành một cluster. Ở đây mỗi partition chỉ có một bản (replication factor 1).',
-  kafka_sb_l6_try: 'Gửi vài message cho mỗi key (acc-1 → P0, acc-2 → P1, acc-3 → P2), Tắt broker 2, rồi gửi acc-2 lần nữa và bấm Bước.',
-  kafka_sb_l6_expect: 'P1 chỉ nằm trên broker 2, nên ghi vào P1 thất bại và consumer của nó đứng im, trong khi P0 và P2 vẫn chạy. Một bản là không đủ: tuần 18 thêm replica.',
-  kafka_sb_cap_level: 'Khái niệm {n}: {name}. Đọc khung phía trên rồi thử.',
-  kafka_sb_cap_l1_ok: 'Request thành công: billing đang sống nên payment service chờ câu trả lời và nhận được nó.',
-  kafka_sb_cap_l1_fail: 'Request thất bại (số lần lỗi: {n}). Billing đang chết; payment service phải retry, tự lưu việc ở đâu đó, hoặc báo lỗi cho chính người dùng của nó.',
-  kafka_sb_cap_l1_step: 'Không có gì để chạy: với lời gọi trực tiếp, không có việc nào được lưu lại để xử lý sau.',
-  kafka_sb_cap_full: 'Log của bản demo đã đầy; bấm Đặt lại.',
-  kafka_sb_cap_hash: 'Key {key}: hash {h} % {n} = P{p}.',
-  kafka_sb_cap_nokey: 'Không có key nên bản demo rải message xoay vòng (P{p}). Producer thật thì lấp đầy một batch cho một partition rồi mới đổi ("sticky").',
-  kafka_sb_cap_send_down: 'Ghi thất bại: P{p} chỉ nằm trên broker {b} và broker này đang chết. Producer thật sẽ giữ trong buffer và retry đến hết delivery.timeout.ms rồi mới báo lỗi.',
-  kafka_sb_cap_sent: 'Message #{n} được ghi vào P{p} tại offset {o}. Producer xong việc; không cần ai online để nhận nó.',
-  kafka_sb_cap_burst: 'Đã gửi {n} message. Cái cuối cùng:',
-  kafka_sb_cap_step: 'Bước: xử lý {n} message. Mỗi consumer lấy message ở vị trí bookmark, xử lý rồi dời bookmark lên (commit). Lag của billing: {lag}.',
-  kafka_sb_cap_stopped: 'Billing đang dừng nên không có gì được consume. {lag} message đang chờ vẫn an toàn trong log.',
-  kafka_sb_cap_blocked: 'Một số consumer bị kẹt: broker chứa partition của chúng đang chết. Lag của billing: {lag}.',
-  kafka_sb_cap_waiting: 'Bước này không xử lý được message nào (consumer chậm hoặc ngồi không). Lag của billing: {lag}.',
-  kafka_sb_cap_idle: 'Không còn gì để xử lý: mọi bookmark đã ở cuối làn (lag 0). Hãy gửi thêm message.',
-  kafka_sb_cap_slowskip: 'Consumer chậm chỉ xử lý được sau mỗi ba bước, nên lag của nó tăng.',
-  kafka_sb_cap_stop: 'Billing đã dừng. Message mới sẽ nằm chờ trong log (lag: {lag}).',
-  kafka_sb_cap_start: 'Billing chạy lại. Bấm Bước hoặc Chạy: nó tiếp tục từ bookmark và xử lý {lag} message đang chờ.',
-  kafka_sb_cap_rewind: 'Bookmark của billing được dời về offset 0. Message vẫn còn trong log nên các bước sau sẽ replay {lag} message. (Kafka thật: kafka-consumer-groups.sh --reset-offsets.)',
-  kafka_sb_cap_key: 'Các message tiếp theo mang key {key}: hash {h} % {n} = P{p}. Mọi message có key này đều vào cùng một làn.',
-  kafka_sb_cap_key_none: 'Các message tiếp theo không có key: chúng bị rải ra nhiều partition và không có thứ tự gì với nhau.',
-  kafka_sb_cap_addpart: 'Giờ có {n} partition. hash % {n} cho kết quả khác với một số key ({list}). Message cũ vẫn nằm chỗ cũ; message mới vào làn mới, nên thứ tự theo key giữa hai làn không còn.',
-  kafka_sb_cap_addc: 'billing-{id} vào group: rebalance. Mọi thành viên tạm dừng trong lúc partition được chia lại.',
-  kafka_sb_cap_idlec: 'Số consumer nhiều hơn số partition ({p}): các thành viên thừa không nhận được gì và ngồi không.',
-  kafka_sb_cap_rmc: 'billing-{id} rời group: rebalance. Partition của nó chuyển sang các thành viên còn lại, họ tiếp tục từ committed offset.',
-  kafka_sb_cap_slow_on: 'billing-{id} giờ chạy chậm (ví dụ gọi database chậm). Theo dõi lag ở partition của nó trong bảng.',
-  kafka_sb_cap_slow_off: 'billing-{id} chạy lại tốc độ bình thường.',
-  kafka_sb_cap_groupb_on: 'Group "audit" subscribe. Nó chưa có committed offset nên bắt đầu từ offset sớm nhất và giữ bookmark riêng. Billing không bị ảnh hưởng.',
-  kafka_sb_cap_groupb_off: 'Đã bỏ group "audit". Offset của billing không đổi.',
-  kafka_sb_cap_broker_down: 'Broker {b} chết. Nó giữ bản duy nhất của {list}: các partition này không ghi và không đọc được cho tới khi nó quay lại.',
-  kafka_sb_cap_broker_up: 'Broker {b} đã quay lại; {list} online trở lại và các consumer bị kẹt tiếp tục từ bookmark của mình.',
-  kafka_sb_cap_rebal_wait: 'Đang rebalance: các consumer của billing tạm dừng trong lúc partition được chia lại. Lag: {lag}.',
-  kafka_sb_cap_rebal_done: 'Rebalance xong: mỗi partition có chủ mới. Lag: {lag}. Bấm Bước để tiếp tục.',
-  kafka_sb_cap_play: 'Đang chạy: mỗi nhịp một bước. Bấm Tạm dừng để dừng.',
-  kafka_sb_cap_pause: 'Đã tạm dừng. Bấm Bước để đi tay từng bước.',
-  kafka_sb_cap_reset: 'Khái niệm này đã được đặt lại về trạng thái trống.',
-  kafka_sb_cap_speed: 'Tốc độ: {s}.',
-  kafka_jr_title: 'Kafka từ đầu đến cuối — hành trình, sơ đồ khái niệm, chẩn đoán',
-  kafka_jr_try: 'Bắt đầu ở chế độ Hành trình: bấm Bước để theo một message qua từng trạm, rồi Đặt lại, đổi một setting hoặc gây một lỗi, và chạy lại.',
-  kafka_jr_expect: 'Banner ghi rõ kết quả (ok / mất / trùng / sai thứ tự / bị từ chối / offline) và khái niệm chịu trách nhiệm.',
-  kafka_jr_mode_journey: 'Hành trình của một message', kafka_jr_mode_map: 'Sơ đồ khái niệm', kafka_jr_mode_diagnose: 'Chẩn đoán',
-  kafka_jr_intro_journey: 'Message #2 của account acc-1 đi qua producer → leader → follower → consumer. Message #1 của cùng account đã nằm trong log. Setting bị khóa khi hành trình bắt đầu; Đặt lại sẽ giữ nguyên setting.',
-  kafka_jr_try_journey: 'Chọn acks = 1, bấm Bước cho đến khi xong trạm "ack", rồi bấm Tắt broker leader. Đặt lại, chọn acks = all và làm lại.',
-  kafka_jr_expect_journey: 'acks = 1: producer đã được báo "đã lưu", leader mới chưa từng có bản sao → MẤT. acks = all: chưa có ack, producer retry sang leader mới → OK.',
-  kafka_jr_intro_map: 'Mọi khái niệm của tuần 17–18 và quan hệ giữa chúng. Bấm vào một khái niệm (hoặc dùng các nút bên dưới) để xem định nghĩa và các quan hệ, hoặc bấm Bước để hiện từng quan hệ một.',
-  kafka_jr_try_map: 'Bấm "high watermark", rồi "ISR", rồi "committed offset".',
-  kafka_jr_expect_map: 'Bạn đọc được mỗi quan hệ thành một câu, ví dụ "ISR quyết định high watermark".',
-  kafka_jr_intro_diagnose: 'Chọn một triệu chứng trên production. Mỗi Bước tô sáng khái niệm cần kiểm tra tiếp theo, theo thứ tự một kỹ sư có kinh nghiệm sẽ kiểm tra, kèm câu hỏi cần đặt ra.',
-  kafka_jr_try_diagnose: 'Chọn "Mất message khi broker chết" và bấm Bước qua hết các mục.',
-  kafka_jr_expect_diagnose: 'Kiểm tra setting của producer trước (acks, min.insync.replicas), rồi trạng thái replication, rồi tới phía consumer.',
-  kafka_jr_settings: 'Setting', kafka_jr_locked: 'bị khóa trong hành trình (Đặt lại để đổi)',
-  kafka_jr_set_keyOn: 'Key của message', kafka_jr_key_on: 'accountId', kafka_jr_key_off: 'không có',
-  kafka_jr_set_order: 'Consumer commit', kafka_jr_order_after: 'sau khi xử lý', kafka_jr_order_before: 'trước khi xử lý',
-  kafka_jr_set_crash: 'Consumer crash giữa hai việc đó', kafka_jr_set_slow: 'Xử lý > max.poll.interval.ms',
-  kafka_jr_on: 'bật', kafka_jr_off: 'tắt',
-  kafka_jr_faults: 'Gây lỗi (bất cứ lúc nào)', kafka_jr_kill_leader: 'Tắt broker leader', kafka_jr_kill_follower: 'Tắt một follower', kafka_jr_kill_consumer: 'Tắt consumer',
-  kafka_jr_stations: 'Các trạm',
-  kafka_jr_st_send: 'send', kafka_jr_st_partition: 'partitioner', kafka_jr_st_append: 'leader ghi', kafka_jr_st_replicate: 'follower fetch',
-  kafka_jr_st_hw: 'HW tiến lên', kafka_jr_st_ack: 'ack', kafka_jr_st_fetch: 'consumer fetch', kafka_jr_st_process: 'xử lý',
-  kafka_jr_st_commit: 'commit offset', kafka_jr_st_done: 'kết quả',
-  kafka_jr_replicas: 'Partition P{p}: replica trên 3 broker (replication factor 3)',
-  kafka_jr_msg: 'msg #2 (tài khoản acc-1), key: {k}', kafka_jr_p_ready: 'sẵn sàng', kafka_jr_p_waiting: 'đang chờ ack', kafka_jr_p_acked: 'đã nhận ack', kafka_jr_p_error: 'nhận lỗi',
-  kafka_jr_dead: 'chết', kafka_jr_group: 'Consumer group "ledger"', kafka_jr_crashed: 'đã crash', kafka_jr_owns: 'giữ P{p}', kafka_jr_standby: 'dự phòng (không có partition)',
-  kafka_jr_ledger: 'Side effect', kafka_jr_applied: 'đã ghi nhận thanh toán {n} lần', kafka_jr_committed: 'committed offset',
-  kafka_jr_cause: 'khái niệm chịu trách nhiệm',
-  kafka_jr_out_ok: 'OK: giao đúng một lần, đúng thứ tự', kafka_jr_out_lost: 'MẤT', kafka_jr_out_dup: 'TRÙNG: xử lý hai lần',
-  kafka_jr_out_reordered: 'SAI THỨ TỰ', kafka_jr_out_rejected: 'BỊ TỪ CHỐI: producer nhận lỗi (không mất âm thầm)', kafka_jr_out_offline: 'OFFLINE: partition không dùng được',
-  kafka_jr_c_acks: 'acks', kafka_jr_c_minisr: 'min.insync.replicas', kafka_jr_c_commit: 'committed offset', kafka_jr_c_maxpoll: 'max.poll.interval.ms',
-  kafka_jr_c_key: 'key', kafka_jr_c_replica: 'replication.factor',
-  kafka_jr_fix_ok_none: 'Trạm nào cũng làm đúng việc. Giờ Đặt lại và phá thử một thứ.',
-  kafka_jr_fix_lost_acks: 'Ack được gửi trước khi có follower nào chép xong. Cách sửa: acks=all (kèm min.insync.replicas=2).',
-  kafka_jr_fix_lost_minisr: 'acks=all chỉ chờ các replica đang nằm trong ISR; với min.insync.replicas=1 thì có thể chỉ là một mình leader. Cách sửa: min.insync.replicas=2 với replication.factor=3.',
-  kafka_jr_fix_lost_commit: 'Offset được commit trước khi làm xong việc (at-most-once). Cách sửa: commit sau khi xử lý và làm cho việc xử lý idempotent.',
-  kafka_jr_fix_dup_commit: 'Đã xử lý rồi crash trước khi commit: chủ mới đọc lại từ committed offset cuối (at-least-once). Cách sửa: idempotent consumer (dedupe theo message id).',
-  kafka_jr_fix_dup_maxpoll: 'Xử lý lâu hơn max.poll.interval.ms nên group loại consumer và trao partition cho người khác trước khi kịp commit. Cách sửa: ít record hơn mỗi lần poll, xử lý nhanh hơn, hoặc tăng interval; kèm idempotent consumer.',
-  kafka_jr_fix_reordered_key: 'Không có key nên #1 và #2 của cùng account rơi vào hai partition khác nhau, do hai consumer khác nhau đọc: #2 được áp dụng trước #1. Cách sửa: key = accountId.',
-  kafka_jr_fix_rejected_minisr: 'ISR có ít thành viên hơn min.insync.replicas nên lần ghi bị từ chối (NotEnoughReplicas). Bạn mất availability chứ không mất dữ liệu; producer có thể retry sau.',
-  kafka_jr_fix_offline_replica: 'Không còn replica nào trong ISR sống. Với unclean.leader.election.enable=false, Kafka chờ một replica quay lại thay vì bầu một bản cũ. Cách sửa: thêm replica trên các máy độc lập.',
-  kafka_jr_cap_mode_journey: 'Chế độ Hành trình. Bấm Bước để gửi message #2 của acc-1.',
-  kafka_jr_cap_mode_map: 'Sơ đồ khái niệm. Bấm vào một khái niệm hoặc bấm Bước để hiện từng quan hệ.',
-  kafka_jr_cap_mode_diagnose: 'Chế độ Chẩn đoán. Chọn một triệu chứng rồi bấm Bước.',
-  kafka_jr_cap_over: 'Hành trình đã kết thúc. Bấm Đặt lại (setting được giữ nguyên) để chạy lại.',
-  kafka_jr_cap_locked: 'Setting bị khóa trong lúc hành trình đang chạy. Bấm Đặt lại để đổi.',
-  kafka_jr_cap_set: '{k} = {v}. Bấm Bước để bắt đầu hành trình.',
-  kafka_jr_cap_send: 'Producer gọi send(). Record vào một batch trong bộ nhớ của producer; chưa có gì nằm trên broker.',
-  kafka_jr_cap_part_key: 'Partitioner: key acc-1 → hash % số partition → P1, cùng partition với message #1, nên hai message giữ đúng thứ tự.',
-  kafka_jr_cap_part_nokey: 'Partitioner: không có key nên producer chọn partition theo batch: P2. Message #1 của cùng account lại nằm ở P0.',
-  kafka_jr_cap_append: 'Broker {b} (leader của partition này) ghi record vào segment đang mở của log, tại offset 1.',
-  kafka_jr_cap_repl: 'Follower {list} fetch từ leader và ghi cùng record đó tại cùng offset.',
-  kafka_jr_cap_repl_none: 'Không còn follower sống nào trong ISR nên không ai chép record. Chỉ leader có nó.',
-  kafka_jr_cap_hw: 'Cả {n} thành viên ISR ({list}) đều có offset 1, nên high watermark tiến qua nó. Chỉ đến lúc này consumer mới đọc được.',
-  kafka_jr_cap_ack1: 'acks=1: leader ack ngay sau khi tự ghi xong. Follower chưa chép, nhưng producer đã tin là dữ liệu an toàn.',
-  kafka_jr_cap_ackall: 'acks=all: leader ack lúc này vì mọi thành viên ISR đã có record (nó đã nằm dưới high watermark).',
-  kafka_jr_cap_fetch: 'Consumer c{c}, đang giữ partition này trong group, fetch từ committed offset (1) đến high watermark và nhận được #2.',
-  kafka_jr_cap_proc: 'c{c} xử lý #2: thanh toán được ghi vào sổ (đã ghi {n} lần).',
-  kafka_jr_cap_proc_again: 'c{c} xử lý #2 thêm lần nữa: đã ghi {n} lần. Kafka giao nó hai lần vì offset của nó chưa từng được commit.',
-  kafka_jr_cap_slow_dup: 'Xử lý lâu hơn max.poll.interval.ms: c{c} bị loại khỏi group, rebalance trao partition cho c{c2}, và lần commit của c{c} sẽ bị từ chối. c{c2} bắt đầu từ committed offset cuối.',
-  kafka_jr_cap_slow_safe: 'Xử lý chậm và c{c} bị loại khỏi group (rebalance sang c{c2}), nhưng offset đã được commit từ trước, nên c{c2} không đọc lại #2.',
-  kafka_jr_cap_crash_dup: 'c{c} crash sau khi xử lý nhưng trước khi commit. Sau rebalance, c{c2} bắt đầu từ committed offset cuối, vẫn đang trỏ vào #2.',
-  kafka_jr_cap_commit: 'c{c} commit offset 2 cho group của nó (vào __consumer_offsets): "lần sau bắt đầu sau #2".',
-  kafka_jr_cap_crash_lost: 'c{c} crash sau khi commit nhưng trước khi xử lý. c{c2} tiếp quản ở committed offset 2, nên #2 không bao giờ được xử lý.',
-  kafka_jr_cap_done: 'Hành trình hoàn tất.',
-  kafka_jr_cap_rej_before: 'acks=all, nhưng ISR chỉ có {isr} thành viên còn min.insync.replicas là {min}: leader từ chối ghi (NotEnoughReplicas).',
-  kafka_jr_cap_rej_after: 'ISR co lại còn {isr} sau khi ghi, thấp hơn min.insync.replicas = {min}: producer nhận NotEnoughReplicasAfterAppend. Record có thể đã nằm trong log, nên retry cần idempotent producer để không bị trùng.',
-  kafka_jr_cap_lost_only: 'Broker {b} chết trong khi nó giữ bản in-sync duy nhất, và bản đó đã được ack.',
-  kafka_jr_cap_offline: 'Broker {b} chết và không còn replica in-sync nào: partition offline. Record của producer chưa từng được ack, nên producer biết là đã thất bại.',
-  kafka_jr_cap_lost_acks1: 'Broker leader {old} chết. Broker {b} lên làm leader mà không có record, các replica khác cắt log cho khớp với nó. Producer thì đã được ack từ trước.',
-  kafka_jr_cap_retry: 'Broker leader {old} chết trước khi follower chép record. Broker {b} lên leader mà không có record, nhưng producer chưa nhận ack, nên nó cập nhật metadata và retry sang broker {b}. Idempotent producer làm cho lần retry an toàn.',
-  kafka_jr_cap_failover: 'Broker leader {old} chết. Broker {b}, một thành viên ISR, lên làm leader; nó đã có mọi thứ nằm dưới high watermark.',
-  kafka_jr_cap_kill_follower: 'Broker {b} chết. Sau replica.lag.time.max.ms leader loại nó khỏi ISR: ISR còn {n} thành viên (min.insync.replicas = {min}).',
-  kafka_jr_cap_killc_dup: 'c{c} chết sau khi xử lý, trước khi commit. c{c2} tiếp quản ở committed offset cũ và sẽ xử lý #2 lần nữa.',
-  kafka_jr_cap_killc_lost: 'c{c} chết sau khi commit, trước khi xử lý. c{c2} bắt đầu sau #2: nó bị bỏ qua.',
-  kafka_jr_cap_killc_safe: 'c{c} chết. Rebalance chuyển partition sang c{c2}, tiếp tục từ committed offset. Không có việc nào đã xử lý mà chưa commit, nên không sao.',
-  kafka_jr_cap_reset_j: 'Đã đặt lại hành trình, giữ nguyên setting. Bấm Bước.',
-  kafka_jr_cap_reset_m: 'Đã đặt lại sơ đồ. Bấm Bước hoặc bấm vào một khái niệm.',
-  kafka_jr_cap_reset_d: 'Đã đặt lại phần chẩn đoán. Chọn một triệu chứng.',
-  kafka_jr_cap_map_all: 'Đã hiện mọi quan hệ. Bấm vào một khái niệm để tập trung vào nó, hoặc Đặt lại.',
-  kafka_jr_cap_edge: 'Quan hệ {n}/{total}:',
-  kafka_jr_cap_pick: 'Hãy chọn một triệu chứng trước.',
-  kafka_jr_cap_diag_done: 'Đã hiện hết các mục cần kiểm tra cho triệu chứng này. Chọn triệu chứng khác hoặc Đặt lại.',
-  kafka_jr_cap_sym: 'Triệu chứng: {s}. Bấm Bước để xem mục cần kiểm tra đầu tiên.',
-  kafka_jr_symptom: 'Triệu chứng:', kafka_jr_press_step: 'Bấm Bước để xem mục kiểm tra đầu tiên.',
-  kafka_jr_map_aria: 'Sơ đồ các khái niệm Kafka và quan hệ giữa chúng',
-  kafka_jr_sym_order: 'Message sai thứ tự', kafka_jr_sym_lag: 'Lag tăng mãi', kafka_jr_sym_loss: 'Mất message khi broker chết',
-  kafka_jr_sym_rebal: 'Rebalance liên tục', kafka_jr_sym_dup: 'Message bị trùng',
-  kafka_jr_n_producer: 'producer', kafka_jr_n_key: 'key', kafka_jr_n_acks: 'acks', kafka_jr_n_minisr: 'min.insync', kafka_jr_n_topic: 'topic',
-  kafka_jr_n_partition: 'partition', kafka_jr_n_replica: 'replica', kafka_jr_n_isr: 'ISR', kafka_jr_n_hw: 'high watermark', kafka_jr_n_broker: 'broker',
-  kafka_jr_n_offset: 'offset', kafka_jr_n_leader: 'leader', kafka_jr_n_follower: 'follower', kafka_jr_n_dlq: 'DLT / DLQ', kafka_jr_n_consumer: 'consumer',
-  kafka_jr_n_group: 'consumer group', kafka_jr_n_commit: 'committed offset', kafka_jr_n_lag: 'lag', kafka_jr_n_rebalance: 'rebalance',
-  kafka_jr_def_producer: 'Client gửi record; chọn partition và quyết định chờ xác nhận đến mức nào.',
-  kafka_jr_def_key: 'Giá trị tùy chọn trên record; hash(key) % số partition chọn partition, nên cùng key thì giữ thứ tự.',
-  kafka_jr_def_acks: 'Setting của producer: 0 = không chờ, 1 = leader đã ghi, all = mọi thành viên ISR đã có.',
-  kafka_jr_def_minisr: 'min.insync.replicas: với acks=all, lần ghi bị từ chối nếu ISR nhỏ hơn giá trị này.',
-  kafka_jr_def_topic: 'Luồng record có tên; chỉ là tên logic phủ lên các partition.',
-  kafka_jr_def_partition: 'Một log có thứ tự, chỉ ghi thêm vào cuối. Đơn vị của thứ tự, song song và replication.',
-  kafka_jr_def_replica: 'Một bản sao của partition trên một broker; replication.factor cho biết có bao nhiêu bản.',
-  kafka_jr_def_isr: 'In-sync replicas: leader cùng các follower đang theo kịp (trong replica.lag.time.max.ms).',
-  kafka_jr_def_hw: 'Offset mà tới đó mọi thành viên ISR đều có dữ liệu. Consumer chỉ đọc phần dưới nó; đây là phần sống sót qua failover.',
-  kafka_jr_def_broker: 'Một server Kafka. Chứa replica của nhiều partition; là leader cho một số, follower cho số khác.',
-  kafka_jr_def_offset: 'Vị trí của record trong partition: 0, 1, 2… không bao giờ dùng lại.',
-  kafka_jr_def_leader: 'Replica nhận mọi lần ghi và phục vụ đọc cho một partition.',
-  kafka_jr_def_follower: 'Replica liên tục fetch từ leader để có thể thay thế khi cần.',
-  kafka_jr_def_dlq: 'Dead-letter topic: nơi gửi record cứ lỗi mãi, để partition đi tiếp được.',
-  kafka_jr_def_consumer: 'Client poll record từ các partition được giao và xử lý chúng.',
-  kafka_jr_def_group: 'Các consumer chung group.id. Mỗi partition giao cho đúng một thành viên; mỗi group có offset riêng.',
-  kafka_jr_def_commit: 'Offset mà group đã lưu cho từng partition: nơi chủ mới tiếp tục sau restart hoặc rebalance.',
-  kafka_jr_def_lag: 'End offset trừ committed offset: group đang chậm bao xa trên một partition.',
-  kafka_jr_def_rebalance: 'Chia lại partition khi có thành viên vào, rời hoặc trễ hạn; trong lúc đó việc consume tạm dừng.',
-  kafka_jr_e_has_many: 'có nhiều', kafka_jr_e_writes_to: 'ghi vào', kafka_jr_e_attaches: 'gắn một', kafka_jr_e_decides: 'quyết định',
-  kafka_jr_e_numbers: 'đánh số record bằng', kafka_jr_e_copied_as: 'được sao thành', kafka_jr_e_hosts: 'chứa', kafka_jr_e_one_is: 'một bản là',
-  kafka_jr_e_others_are: 'các bản còn lại là', kafka_jr_e_fetches_from: 'fetch từ', kafka_jr_e_subset_of: 'là tập con theo kịp của',
-  kafka_jr_e_determines: 'quyết định', kafka_jr_e_waits_for: 'all = chờ đủ mọi', kafka_jr_e_min_size: 'đặt kích thước tối thiểu cho',
-  kafka_jr_e_marks: 'là vạch an toàn cuối của', kafka_jr_e_splits: 'chia partition cho các', kafka_jr_e_reads: 'đọc một',
-  kafka_jr_e_stored_per: 'được lưu theo từng', kafka_jr_e_saves: 'lưu một', kafka_jr_e_measured: 'là end offset trừ',
-  kafka_jr_e_lets_commit: 'cho phép đi qua record độc bằng cách đẩy', kafka_jr_e_reassigns: 'chia lại partition trong',
-  kafka_jr_dq_order_1: 'Key có phải là id của entity (accountId, orderId) không? Key null hoặc ngẫu nhiên làm một entity bị rải ra nhiều partition.',
-  kafka_jr_dq_order_2: 'Số partition có vừa thay đổi không? hash % N đưa một số key sang partition mới trong khi record cũ vẫn ở partition cũ.',
-  kafka_jr_dq_order_3: 'Listener có đẩy record sang thread pool, hay dùng retry topic không chặn (@RetryableTopic) không? Cả hai đều cho record sau vượt record trước.',
-  kafka_jr_dq_order_4: 'Producer retry với nhiều request đang bay và tắt idempotence có thể đảo thứ tự record. enable.idempotence=true chưa?',
-  kafka_jr_dq_lag_1: 'Partition nào bị lag (kafka-consumer-groups.sh --describe)? Một partition: hot key hoặc một record bị kẹt. Mọi partition: consumer nói chung quá chậm.',
-  kafka_jr_dq_lag_2: 'Một record tốn bao lâu? Lời gọi database hoặc HTTP chậm trong listener thường chiếm phần lớn.',
-  kafka_jr_dq_lag_3: 'Có thành viên ngồi không không? Consumer (hoặc concurrency) vượt quá số partition không giúp gì.',
-  kafka_jr_dq_lag_4: 'Có cần song song hơn không? Thêm partition (cẩn thận thứ tự theo key) hoặc xử lý mỗi record nhanh hơn.',
-  kafka_jr_dq_lag_5: 'Rebalance thường xuyên có đang làm group tạm dừng không? Tìm trong log các lần thành viên vào và rời.',
-  kafka_jr_dq_loss_1: 'Producer dùng acks=all chưa? Với acks=1, leader crash có thể làm mất record đã được ack.',
-  kafka_jr_dq_loss_2: 'min.insync.replicas = 2 với replication.factor = 3 chưa? Nếu không, acks=all có thể chỉ có nghĩa là "một mình leader".',
-  kafka_jr_dq_loss_3: 'ISR có co lại trước lúc crash không (under-replicated partitions)? Tìm hiểu vì sao follower bị tụt lại.',
-  kafka_jr_dq_loss_4: 'unclean.leader.election.enable=false chưa? Bầu một replica không in-sync sẽ cắt log về đúng những gì nó có.',
-  kafka_jr_dq_loss_5: 'Có thật là mất ở phía consumer không? Commit trước khi xử lý, hoặc đẩy sang xử lý async khi bật auto-commit, sẽ bỏ qua record.',
-  kafka_jr_dq_rebal_1: 'Cái gì kích hoạt nó? Log cho biết thành viên rời đi (shutdown, crash), bị timeout, hay có thành viên mới vào.',
-  kafka_jr_dq_rebal_2: 'Xử lý record của một lần poll có lâu hơn max.poll.interval.ms không? Giảm max.poll.records hoặc làm việc nhanh hơn. Nếu là trễ heartbeat (session.timeout.ms) thì nghi GC pause hoặc mạng.',
-  kafka_jr_dq_rebal_3: 'Có rolling deploy không? Static membership (group.instance.id) và assignor cooperative-sticky giúp giảm xáo trộn.',
-  kafka_jr_dq_rebal_4: 'Sau mỗi lần rebalance có thấy CommitFailedException và xử lý lại không? Đó là cái giá: message bị trùng.',
-  kafka_jr_dq_dup_1: 'Commit sau khi xử lý nghĩa là crash ở giữa hai việc sẽ replay record: điều bình thường với at-least-once.',
-  kafka_jr_dq_dup_2: 'Partition có bị thu hồi trước khi offset kịp commit không (rebalance giữa batch)?',
-  kafka_jr_dq_dup_3: 'Producer có thể ghi cùng một record hai lần khi retry không? enable.idempotence=true loại bỏ trùng phía producer.',
-  kafka_jr_dq_dup_4: 'Việc xử lý có idempotent không? Dedupe theo message id hoặc business id (unique constraint, bảng inbox) trong cùng transaction với side effect.',
+// ═════════════════════════════════════════════════════════════
+// 2. VIZ["kafka-partitions"] — one lane is a bottleneck; 3 lanes in parallel; order only per lane
+// ═════════════════════════════════════════════════════════════
+kfI18n('kf2_', {
+  title: ['Kafka 2 · Partitions', 'Kafka 2 · Partition'],
+  goal: ['See how splitting a topic into lanes lets readers work in parallel.', 'Xem chia topic thành nhiều làn giúp người đọc làm song song ra sao.'],
+  s0: ['Send a burst', 'Gửi một loạt'], s1: ['Split into 3', 'Chia làm 3'], s2: ['Send again', 'Gửi lại'], s3: ['Read the order', 'Xem thứ tự đọc'], s4: ['Add a reader', 'Thêm người đọc'],
+  b_send: ['Send 6 messages', 'Gửi 6 message'], b_split: ['Split into 3 partitions', 'Chia thành 3 partition'], b_read: ['Read all', 'Đọc hết'],
+  b_brk: ['💥 Break it: a 4th consumer', '💥 Phá: consumer thứ 4'],
+  app: ['Orders', 'Orders'], producer: ['producer', 'producer'], topic: ['TOPIC · orders', 'TOPIC · orders'],
+  order: ['READ ORDER', 'THỨ TỰ ĐỌC'], waiting: ['⏳ {n} waiting for 1 reader', '⏳ {n} message chờ 1 người đọc'], idle: ['idle', 'rảnh'],
+  c_start: ['One topic with one lane, read by one consumer.', 'Một topic chỉ có một làn, một consumer đọc.'],
+  c_burst: ['One lane, one reader: the rest wait in line. That lane is the <b>bottleneck</b>.', 'Một làn, một người đọc: số còn lại xếp hàng chờ. Làn đó là <b>nút thắt</b>.'],
+  c_split: ['The topic now has 3 <b>partitions</b>: 3 lanes, each with its own reader.', 'Topic giờ có 3 <b>partition</b>: 3 làn, mỗi làn một người đọc.'],
+  c_send: ['Messages spread across the lanes. 3 readers can now work <b>in parallel</b>.', 'Message rải đều ra các làn. 3 người đọc giờ làm <b>song song</b>.'],
+  c_read: ['Order holds inside a lane (m1 before m4), not across lanes: <b>no global order</b>.', 'Thứ tự đúng trong một làn (m1 trước m4), không đúng giữa các làn: <b>không có thứ tự toàn cục</b>.'],
+  q: ['A 4th consumer joins this group. 3 lanes.', 'Consumer thứ 4 vào group này. Có 3 làn.'],
+  o0: ['Reads get faster', 'Đọc nhanh hơn'], o1: ['It sits idle', 'Nó ngồi không'],
+  v: ['A lane has one reader per group, so <b>partitions cap parallelism</b>: 3 lanes, 3 busy readers.', 'Mỗi làn chỉ một người đọc trong group, nên <b>số partition giới hạn song song</b>: 3 làn, 3 người bận.'],
+})
+VIZ['kafka-partitions'] = function(el){
+  const W = 640, H = 250
+  let S
+  const U = kfUI(el, { title: t('kf2_title'), goal: t('kf2_goal'), w: W, h: H, minW: 500,
+    steps: ['kf2_s0', 'kf2_s1', 'kf2_s2', 'kf2_s3', 'kf2_s4'], on: act, reset: init })
+  U.PH = {
+    burst: { s: 0, a: [['burst', t('kf2_b_send'), 'p']] },
+    split: { s: 1, a: [['split', t('kf2_b_split'), 'p']] },
+    send3: { s: 2, a: [['send3', t('kf2_b_send'), 'p']] },
+    read3: { s: 3, a: [['read3', t('kf2_b_read'), 'p']] },
+    brk: { s: 4, a: [['brk', t('kf2_b_brk'), 'px']] },
+    done: { s: 5, a: [] },
+  }
+  const LX = 162
+  const laneY = i => S.parts === 1 ? 110 : [62, 110, 158][i]
+  const consY = i => laneY(i) + CH / 2
+  function draw(){
+    let s = prod(16, 95, 96, 60, t('kf2_app'), t('kf2_producer'))
+    s += arrow(U.uid, 112, 125, 146, 125)
+    s += topic(148, 28, 272, 190, t('kf2_topic'))
+    for (let i = 0; i < S.parts; i++) {
+      s += lane(LX, laneY(i), { n: 6, label: 'P' + i, cells: S.lanes[i], t: 'partition', cls: S.splitPop ? 'kfv-pop' : '' })
+      s += arrow(U.uid, 420, consY(i), 470, consY(i))
+      s += cons(490, consY(i), 19, 'C' + (i + 1), { small: true })
+    }
+    S.splitPop = false
+    if (S.parts === 1 && S.waiting) s += tx(LX, 168, t('kf2_waiting', { n: S.waiting }), 'warn')
+    if (S.idle) s += `<g class="kfv-pop">${cons(490, 222, 19, 'C4', { small: true, cls: 'idle' })}${tx(516, 226, t('kf2_idle'), 'warn')}</g>`
+    s += tx(548, 44, t('kf2_order'), 'lbl')
+    S.out.forEach((m, j) => {
+      s += `<g class="kfv-cell k-N${m.pop ? ' kfv-pop' : ''}"><rect x="548" y="${54 + j * 26}" width="78" height="21" rx="6"/>${tx(587, 54 + j * 26 + 15, `${j + 1}. ${m.txt} · P${m.p}`, '', 'middle', ' style="font-size:11px"')}</g>`
+    })
+    S.out.forEach(m => { m.pop = false })
+    U.draw(s)
+  }
+  function init(){
+    S = { parts: 1, lanes: [[], [], []], out: [], waiting: 0, idle: false }
+    draw(); U.go('burst'); U.cap(t('kf2_c_start'))
+  }
+  const P = [112, 125]
+  const toCell = (p, i) => [P, [148, 125], [LX - 4, consY(p)], cellC(LX, laneY(p), i)]
+  const toCons = (p, i) => [cellC(LX, laneY(p), i), [420, consY(p)], [478, consY(p)]]
+  async function act(k){
+    if (k === 'burst') {
+      const fl = []
+      for (let i = 0; i < 6; i++) {
+        fl.push(U.fly(toCell(0, i), 'N', 'm' + (i + 1), 650).then(() => { S.lanes[0][i] = { k: 'N', txt: 'm' + (i + 1), pop: true }; draw() }))
+        await U.wait(160)
+      }
+      await Promise.all(fl)
+      await U.fly(toCons(0, 0), 'N', 'm1', 500)
+      S.lanes[0][0].cls = 'read'; S.out.push({ txt: 'm1', p: 0, pop: true }); S.waiting = 5; draw()
+      U.cap(t('kf2_c_burst')); U.go('split')
+    } else if (k === 'split') {
+      S.parts = 3; S.lanes = [[], [], []]; S.out = []; S.waiting = 0; S.splitPop = true; draw()
+      U.cap(t('kf2_c_split')); U.go('send3'); U.bubble('partition')
+    } else if (k === 'send3') {
+      const fl = []
+      for (let i = 0; i < 6; i++) {
+        const p = i % 3, j = Math.floor(i / 3)
+        fl.push(U.fly(toCell(p, j), 'N', 'm' + (i + 1), 650).then(() => { S.lanes[p][j] = { k: 'N', txt: 'm' + (i + 1), pop: true }; draw() }))
+        await U.wait(170)
+      }
+      await Promise.all(fl)
+      U.cap(t('kf2_c_send')); U.go('read3')
+    } else if (k === 'read3') {
+      const ev = [[1, 0], [0, 0], [2, 0], [1, 1], [0, 1], [2, 1]]
+      const fl = []
+      for (const [p, j] of ev) {
+        const c = S.lanes[p][j]
+        fl.push(U.fly(toCons(p, j), 'N', c.txt, 480).then(() => { c.cls = 'read'; S.out.push({ txt: c.txt, p, pop: true }); draw() }))
+        await U.wait(260)
+      }
+      await Promise.all(fl)
+      U.cap(t('kf2_c_read')); U.go('brk')
+    } else if (k === 'brk') {
+      await U.ask(t('kf2_q'), [t('kf2_o0'), t('kf2_o1')], 1)
+      S.idle = true; draw()
+      await U.wait(500)
+      U.verdict('ok', t('kf2_v')); U.cap(t('kf2_v')); U.go('done')
+    }
+  }
+  init()
+  U.auto([['burst', 2600], ['split', 1500], ['send3', 2400], ['read3', 2600]])
 }
 
-vzI18n(KF_EN, KF_VI)
+// ═════════════════════════════════════════════════════════════
+// 3. VIZ["kafka-keys"] — hash(key) % 3 picks the lane; same key same lane; no key → out of order
+// ═════════════════════════════════════════════════════════════
+kfI18n('kf3_', {
+  title: ['Kafka 3 · Keys', 'Kafka 3 · Key'],
+  goal: ['See how a key keeps one account’s events in order.', 'Xem key giữ các event của một account đúng thứ tự ra sao.'],
+  s0: ['Send with a key', 'Gửi kèm key'], s1: ['Send more', 'Gửi thêm'], s2: ['Read in order', 'Đọc đúng thứ tự'], s3: ['Drop the key', 'Bỏ key'],
+  b_one: ['Send A1 (key = A)', 'Gửi A1 (key = A)'], b_more: ['Send 5 more', 'Gửi thêm 5'], b_read: ['Read the lanes', 'Đọc các làn'],
+  b_brk: ['💥 Break it: send without a key', '💥 Phá: gửi không có key'],
+  pay: ['Payments', 'Payments'], producer: ['producer', 'producer'], topic: ['TOPIC · payments', 'TOPIC · payments'],
+  part: ['partitioner', 'partitioner'], formula: ['hash(key) % 3', 'hash(key) % 3'], nokey: ['no key → P{p}', 'không key → P{p}'],
+  acct: ['account {k}', 'account {k}'], reads: ['Account {k} is read as:', 'Account {k} được đọc theo thứ tự:'],
+  c_start: ['Each event carries a key: the account id. Colour = account.', 'Mỗi event mang một key: account id. Màu = account.'],
+  c_one: ['The <b>key</b> (account A) is hashed: hash(A) % 3 = 1, so A1 lands in P1.', '<b>Key</b> (account A) được hash: hash(A) % 3 = 1, nên A1 vào P1.'],
+  c_more: ['Same key → same partition, every time. All of A’s events queue in P1, in order.', 'Cùng key → cùng partition, lần nào cũng vậy. Mọi event của A xếp trong P1, đúng thứ tự.'],
+  c_read: ['One reader per lane reads A1, A2, A3 in sending order: <b>per-key order</b> holds.', 'Mỗi làn một người đọc, đọc A1, A2, A3 đúng thứ tự gửi: <b>thứ tự theo key</b> được giữ.'],
+  q: ['Same 3 events for account A, now with no key.', 'Vẫn 3 event của account A, giờ không có key.'],
+  o0: ['Still read in order', 'Vẫn đọc đúng thứ tự'], o1: ['They can be read out of order', 'Có thể bị đọc sai thứ tự'],
+  v: ['No key → A’s events land in different lanes and are read <b>out of order</b>.', 'Không key → event của A vào các làn khác nhau và bị đọc <b>sai thứ tự</b>.'],
+})
+VIZ['kafka-keys'] = function(el){
+  const W = 680, H = 250
+  const LANE = { A: 1, B: 0, C: 2 }
+  let S
+  const U = kfUI(el, { title: t('kf3_title'), goal: t('kf3_goal'), w: W, h: H, minW: 520,
+    steps: ['kf3_s0', 'kf3_s1', 'kf3_s2', 'kf3_s3'], on: act, reset: init })
+  U.PH = {
+    one: { s: 0, a: [['one', t('kf3_b_one'), 'p']] },
+    more: { s: 1, a: [['more', t('kf3_b_more'), 'p']] },
+    read: { s: 2, a: [['read', t('kf3_b_read'), 'p']] },
+    brk: { s: 3, a: [['brk', t('kf3_b_brk'), 'px']] },
+    done: { s: 4, a: [] },
+  }
+  const LX = 294, LYS = [62, 110, 158]
+  const cy = p => LYS[p] + CH / 2
+  function draw(){
+    let s = prod(16, 95, 96, 60, t('kf3_pay'), t('kf3_producer'))
+    ;['A', 'B', 'C'].forEach((k, i) => { s += `<g class="kfv-cell k-${k}"><circle cx="26" cy="${184 + i * 20}" r="6"/></g>` + tx(38, 188 + i * 20, t('kf3_acct', { k }), 'sub') })
+    s += arrow(U.uid, 112, 125, 134, 125)
+    s += `<g class="kfv-shape-g${S.prGlow ? ' kfv-glow' : ''}" data-t="partitioner"><rect class="kfv-shape" x="136" y="92" width="118" height="66" rx="10"/>${tx(195, 111, t('kf3_part'), 'b', 'middle', ' style="font-size:12px"')}${tx(195, 129, t('kf3_formula'), 'sub', 'middle')}${S.pr ? tx(195, 148, S.pr, 'note', 'middle') : ''}</g>`
+    S.prGlow = false
+    LYS.forEach((y, p) => { s += curve(U.uid, `M254,125 C268,125 266,${cy(p)} 280,${cy(p)}`) })
+    s += topic(280, 28, 272, 190, t('kf3_topic'))
+    for (let p = 0; p < 3; p++) {
+      s += lane(LX, LYS[p], { n: 6, label: 'P' + p, cells: S.lanes[p], t: 'partition' })
+      s += arrow(U.uid, 552, cy(p), 584, cy(p))
+      s += cons(605, cy(p), 19, 'C' + (p + 1), { small: true })
+    }
+    U.draw(s)
+    if (S.seen.A) {
+      const row = k => S.seen[k] && S.seen[k].length ? `<div class="kfv-mini" style="margin:2px 0"><span style="min-width:170px;font-size:12px;color:var(--muted)">${t('kf3_reads', { k })}</span>${S.seen[k].map((x, i) => (i ? '<span class="kfv-mk">→</span>' : '') + mc(x, 'k-' + k)).join('')} ${S.seen[k].length > 1 ? (S.bad && k === 'A' ? '<span class="kfv-res bad">✕</span>' : '<span class="kfv-res ok">✓</span>') : ''}</div>` : ''
+      U.under(row('A') + row('B') + row('C'))
+    } else U.under('')
+  }
+  function init(){
+    S = { lanes: [[], [], []], pr: '', seen: {}, bad: false }
+    draw(); U.go('one'); U.cap(t('kf3_c_start'))
+  }
+  const P = [112, 125], PR = [195, 125]
+  const fill = p => S.lanes[p].filter(Boolean).length
+  async function send(key, txt, lanePick, slow){
+    await U.fly([P, PR], key, txt, slow ? 520 : 300)
+    const p = lanePick
+    S.pr = lanePick === null ? '' : (S.nokey ? t('kf3_nokey', { p }) : `hash(${key}) % 3 = ${p} → P${p}`); S.prGlow = true; draw()
+    if (slow) await U.wait(650)
+    const j = fill(p)
+    await U.fly([PR, [254, 125], [280, cy(p)], cellC(LX, LYS[p], j)], key, txt, slow ? 520 : 380)
+    S.lanes[p][j] = { k: key, txt, pop: true }; draw()
+  }
+  async function readOrder(ev){
+    const fl = []
+    for (const [p, j] of ev) {
+      const c = S.lanes[p][j]
+      fl.push(U.fly([cellC(LX, LYS[p], j), [552, cy(p)], [590, cy(p)]], c.k, c.txt, 460).then(() => {
+        c.cls = 'read'; (S.seen[c.k] = S.seen[c.k] || []).push(c.txt); if (!S.seen.A) S.seen.A = []; draw()
+      }))
+      await U.wait(280)
+    }
+    await Promise.all(fl)
+  }
+  async function act(k){
+    if (k === 'one') {
+      await send('A', 'A1', 1, true)
+      U.cap(t('kf3_c_one')); U.go('more'); U.bubble('key', el.querySelector('.kfv-main .kfv-lane .kfv-cell'))
+    } else if (k === 'more') {
+      for (const [key, txt] of [['B', 'B1'], ['C', 'C1'], ['A', 'A2'], ['B', 'B2'], ['A', 'A3']]) await send(key, txt, LANE[key], false)
+      U.cap(t('kf3_c_more')); U.go('read')
+    } else if (k === 'read') {
+      S.seen = { A: [] }
+      await readOrder([[1, 0], [0, 0], [2, 0], [1, 1], [0, 1], [1, 2]])
+      U.cap(t('kf3_c_read')); U.go('brk')
+    } else if (k === 'brk') {
+      await U.ask(t('kf3_q'), [t('kf3_o0'), t('kf3_o1')], 1)
+      S.lanes = [[], [], []]; S.seen = {}; S.nokey = true; S.pr = ''; draw()
+      await send('A', 'A1', 0, false); await send('A', 'A2', 1, false); await send('A', 'A3', 2, false)
+      S.seen = { A: [] }; S.bad = true
+      await readOrder([[1, 0], [2, 0], [0, 0]])
+      U.verdict('bad', t('kf3_v')); U.cap(t('kf3_v')); U.go('done')
+    }
+  }
+  init()
+  U.auto([['one', 2300], ['more', 4600], ['read', 2600]])
+}
+
+// ═════════════════════════════════════════════════════════════
+// 4. VIZ["kafka-groups"] — flagship: one topic, two groups reading independently, rebalance, lag
+// ═════════════════════════════════════════════════════════════
+kfI18n('kf4_', {
+  title: ['Kafka 4 · Consumer groups', 'Kafka 4 · Consumer group'],
+  goal: ['Watch two groups read the same messages, each at its own pace.', 'Xem hai group đọc cùng một loạt message, mỗi group một tốc độ.'],
+  s0: ['Send messages', 'Gửi message'], s1: ['Billing reads', 'Billing đọc'], s2: ['Add analytics', 'Thêm analytics'], s3: ['Scale billing', 'Tăng billing'], s4: ['Check lag', 'Xem lag'],
+  b_send: ['Send 6 messages', 'Gửi 6 message'], b_readA: ['Billing reads', 'Billing đọc'], b_addB: ['Add group analytics', 'Thêm group analytics'], b_readB: ['Analytics reads', 'Analytics đọc'],
+  b_scale: ['+ consumer in billing', '+ consumer cho billing'], b_scale2: ['+ one more', '+ thêm một'], b_lag: ['Send 6 more', 'Gửi thêm 6'],
+  b_brk: ['💥 Break it: kill consumer A2', '💥 Phá: giết consumer A2'], b_add: ['+ consumer', '+ consumer'], b_rm: ['− consumer', '− consumer'],
+  pay: ['Payments', 'Payments'], producer: ['producer', 'producer'], topic: ['TOPIC · payments', 'TOPIC · payments'],
+  gA: ['GROUP billing', 'GROUP billing'], gB: ['GROUP analytics', 'GROUP analytics'],
+  enter: ['① enters here', '① vào ở đây'], stored: ['② stored here, in order', '② lưu ở đây, theo thứ tự'], readh: ['③ read here, by each group', '③ đọc ở đây, bởi từng group'],
+  idle: ['idle', 'rảnh'], rebal: ['⏸ rebalancing…', '⏸ đang rebalance…'], none: ['—', '—'],
+  th_p: ['Partition', 'Partition'], th_end: ['end', 'end'], th_a: ['billing committed', 'billing committed'], th_b: ['analytics committed', 'analytics committed'], lag: ['lag {n}', 'lag {n}'],
+  c_start: ['One topic with 3 partitions. Group billing has one consumer.', 'Một topic 3 partition. Group billing có một consumer.'],
+  c_send: ['Messages <b>enter</b> from the producer and are <b>stored</b> in 3 partitions, in order.', 'Message <b>vào</b> từ producer và được <b>lưu</b> trong 3 partition, theo thứ tự.'],
+  c_readA: ['Billing’s one consumer reads all 3 lanes. Its bookmarks (<b>committed offsets</b>) reach the end.', 'Consumer duy nhất của billing đọc cả 3 làn. Bookmark (<b>committed offset</b>) tới cuối.'],
+  c_addB: ['A second <b>consumer group</b>, analytics. Its own bookmarks start at 0.', 'Một <b>consumer group</b> thứ hai, analytics. Bookmark riêng của nó bắt đầu từ 0.'],
+  c_readB: ['Analytics got the <b>same</b> 6 messages. Groups read independently; nothing is deleted.', 'Analytics nhận <b>đúng</b> 6 message đó. Các group đọc độc lập; không gì bị xóa.'],
+  c_scale: ['<b>Rebalance</b>: lanes are dealt out again. In a group, each lane has exactly one consumer.', '<b>Rebalance</b>: chia lại làn. Trong một group, mỗi làn đúng một consumer.'],
+  c_scale2: ['3 consumers, 3 lanes: one each. Analytics is untouched: still one consumer.', '3 consumer, 3 làn: mỗi người một làn. Analytics không bị ảnh hưởng: vẫn một consumer.'],
+  c_lag: ['<b>Lag</b> = end − committed. Billing caught up; analytics is 6 behind.', '<b>Lag</b> = end − committed. Billing đã kịp; analytics chậm 6 message.'],
+  q: ['Consumer A2 owns P1. Kill it: what happens to P1?', 'Consumer A2 giữ P1. Giết nó: P1 ra sao?'],
+  o0: ['Its messages are lost', 'Message của nó bị mất'], o1: ['A survivor takes P1 over', 'Người còn lại nhận P1'], o2: ['P1 stops for good', 'P1 dừng luôn'],
+  v: ['A <b>rebalance</b> gave P1 to A1. It resumes from P1’s committed offset: nothing lost.', '<b>Rebalance</b> giao P1 cho A1. Nó đọc tiếp từ committed offset của P1: không mất gì.'],
+  n_free: ['Done. Now try <b>+ consumer</b> up to 5: extra ones sit idle.', 'Xong. Giờ thử <b>+ consumer</b> tới 5: người dư sẽ ngồi không.'],
+  c_idle: ['{n} consumers, 3 lanes: {i} sit <b>idle</b>. Partitions cap a group’s parallelism.', '{n} consumer, 3 làn: {i} người <b>ngồi không</b>. Số partition giới hạn song song của group.'],
+  c_rm: ['A consumer left: <b>rebalance</b>. Its lanes moved to the others.', 'Một consumer rời đi: <b>rebalance</b>. Làn của nó chuyển cho người khác.'],
+})
+VIZ['kafka-groups'] = function(el){
+  const W = 760, H = 380
+  const LANE = { A: 1, B: 0, C: 2 }
+  let S
+  const U = kfUI(el, { title: t('kf4_title'), goal: t('kf4_goal'), w: W, h: H, minW: 600,
+    steps: ['kf4_s0', 'kf4_s1', 'kf4_s2', 'kf4_s3', 'kf4_s4'], on: act, reset: init })
+  U.PH = {
+    send: { s: 0, a: [['send', t('kf4_b_send'), 'p']] },
+    readA: { s: 1, a: [['readA', t('kf4_b_readA'), 'p']] },
+    addB: { s: 2, a: [['addB', t('kf4_b_addB'), 'p']] },
+    readB: { s: 2, a: [['readB', t('kf4_b_readB'), 'p']] },
+    scale: { s: 3, a: [['scale', t('kf4_b_scale'), 'p']] },
+    scale2: { s: 3, a: [['scale2', t('kf4_b_scale2'), 'p']] },
+    lag: { s: 4, a: [['lag', t('kf4_b_lag'), 'p']] },
+    brk: { s: 5, a: [['brk', t('kf4_b_brk'), 'px']] },
+    free: { s: 5, a: () => [['add', t('kf4_b_add'), alive('A').length >= 5 ? 'd' : 'p'], ['rm', t('kf4_b_rm'), alive('A').length <= 1 ? 'd' : '']], n: () => t('kf4_n_free') },
+  }
+  const LX = 164, LYS = [110, 180, 250]
+  const lcy = p => LYS[p] + CH / 2
+  const GY = { A: 115, B: 295 }
+  const alive = g => (S.g[g] || []).filter(c => !c.dead)
+  const cpos = (g, j) => { const n = S.g[g].length; return [630 + (j - (n - 1) / 2) * 40, GY[g]] }
+  const owner = (g, p) => { const al = alive(g), a = assign3(al.length)[p]; return a < 0 ? null : al[a] }
+  function draw(){
+    let s = ''
+    s += tx(64, 140, t('kf4_enter'), 'note', 'middle')
+    s += prod(16, 150, 96, 60, t('kf4_pay'), t('kf4_producer'))
+    s += arrow(U.uid, 112, 180, 148, 180, 'k')
+    s += topic(150, 60, 290, 250, t('kf4_topic'))
+    s += tx(295, 330, t('kf4_stored'), 'note', 'middle')
+    for (let p = 0; p < 3; p++) {
+      const marks = [{ at: S.c.A[p], g: 'a', txt: S.g.B && p === 0 ? 'billing' : '', glow: S.glowA }]
+      if (S.g.B) marks.push({ at: S.c.B[p], g: 'b', side: 'bot', txt: p === 2 ? 'analytics' : '', glow: S.glowB })
+      s += lane(LX, LYS[p], { n: 6, label: 'P' + p, cells: S.lanes[p], t: 'partition', ofs: false, marks })
+    }
+    S.glowA = S.glowB = false
+    // lane → consumer arrows, coloured by group
+    for (const g of ['A', 'B']) {
+      if (!S.g[g] || S.shim[g]) continue
+      for (let p = 0; p < 3; p++) {
+        const c = owner(g, p); if (!c) continue
+        const [x, y] = cpos(g, S.g[g].indexOf(c))
+        s += curve(U.uid, `M420,${lcy(p)} C470,${lcy(p)} ${x - 60},${y} ${x - 18},${y}`, g.toLowerCase())
+      }
+    }
+    // groups and consumers
+    for (const g of ['A', 'B']) {
+      if (!S.g[g]) continue
+      const gy = g === 'A' ? 30 : 210
+      s += `<g class="${S.pop[g] ? 'kfv-pop' : ''}">` + group(520, gy, 220, 150, t('kf4_g' + g), g.toLowerCase(), { cls: S.shim[g] ? 'kfv-shim' : '', id: 'g' + g })
+      S.g[g].forEach((c, j) => {
+        const [x, y] = cpos(g, j)
+        const lanes = S.shim[g] ? [] : [0, 1, 2].filter(p => owner(g, p) === c)
+        const idle = !c.dead && !S.shim[g] && !lanes.length
+        s += cons(x, y, 17, c.id, { cls: `g-${g.toLowerCase()}${c.dead ? ' dead' : ''}${idle ? ' idle' : ''}${c.pop ? ' kfv-pop' : ''}`, small: true, id: c.id })
+        c.pop = false
+        s += tx(x, y + 32, c.dead ? '✕' : idle ? t('kf4_idle') : lanes.map(p => 'P' + p).join(' '), c.dead ? 'bad' : idle ? 'warn' : 'sub', 'middle', ' style="font-size:10.5px"')
+      })
+      if (S.shim[g]) s += tx(630, gy + 112, t('kf4_rebal'), 'warn', 'middle')
+      s += '</g>'
+      S.pop[g] = false
+    }
+    s += tx(630, 199, t('kf4_readh'), 'note', 'middle')
+    U.draw(s)
+    if (S.lagShown) {
+      const row = p => { const e = S.lanes[p].length, a = S.c.A[p], b = S.c.B[p]; const lg = (v) => `<span class="${e - v ? 'n' : 'z'}">${t('kf4_lag', { n: e - v })}</span>`; return `<tr><td><b>P${p}</b></td><td>${e}</td><td>${a} · ${lg(a)}</td><td>${b} · ${lg(b)}</td></tr>` }
+      U.under(`<table class="kfv-tbl"><tr><th>${t('kf4_th_p')}</th><th>${t('kf4_th_end')}</th><th>${t('kf4_th_a')}</th><th>${t('kf4_th_b')}</th></tr>${row(0)}${row(1)}${row(2)}</table>`)
+    }
+  }
+  function init(){
+    S = { lanes: [[], [], []], g: { A: [{ id: 'A1' }], B: null }, c: { A: [0, 0, 0], B: [0, 0, 0] }, shim: {}, pop: {}, lagShown: false, nA: 1 }
+    draw(); U.go('send'); U.cap(t('kf4_c_start'))
+  }
+  const P = [112, 180]
+  async function sendBatch(list){
+    const fl = []
+    for (const [k, txt, forceLane] of list) {
+      const p = forceLane != null ? forceLane : LANE[k], j = S.lanes[p].length
+      S.lanes[p].push(null)
+      fl.push(U.fly([P, [150, 180], [LX - 4, lcy(p)], cellC(LX, LYS[p], j)], k, txt, 600).then(() => { S.lanes[p][j] = { k, txt, pop: true }; draw() }))
+      await U.wait(150)
+    }
+    await Promise.all(fl)
+  }
+  async function readGroup(g, ms){
+    const runs = [0, 1, 2].map(async p => {
+      while (S.c[g][p] < S.lanes[p].length) {
+        const c = owner(g, p); if (!c) return
+        const j = S.c[g][p], cell = S.lanes[p][j]
+        const [x, y] = cpos(g, S.g[g].indexOf(c))
+        await U.fly([cellC(LX, LYS[p], j), [420, lcy(p)], [x - 16, y]], cell.k, cell.txt, ms || 480)
+        S.c[g][p] = j + 1
+        if (g === 'A') S.glowA = true; else S.glowB = true
+        draw()
+      }
+    })
+    await Promise.all(runs)
+  }
+  async function rebalance(g, change){
+    S.shim[g] = true; draw()
+    await U.wait(900)
+    if (change) change()
+    S.shim[g] = false; draw()
+  }
+  const addA = () => { S.g.A = S.g.A.filter(c => !c.dead); S.nA++; S.g.A.push({ id: 'A' + S.nA, pop: true }) }
+  async function act(k){
+    if (k === 'send') {
+      await sendBatch([['A', 'A1'], ['B', 'B1'], ['C', 'C1'], ['A', 'A2'], ['B', 'B2'], ['C', 'C2']])
+      U.cap(t('kf4_c_send')); U.go('readA'); U.bubble('partition')
+    } else if (k === 'readA') {
+      await readGroup('A', 420)
+      U.cap(t('kf4_c_readA')); U.go('addB'); U.bubble('bookmark')
+    } else if (k === 'addB') {
+      S.g.B = [{ id: 'B1' }]; S.pop.B = true; draw()
+      U.cap(t('kf4_c_addB')); U.go('readB'); U.bubble('group', el.querySelector('.kfv-main [data-id="gB"]'))
+    } else if (k === 'readB') {
+      await readGroup('B', 420)
+      U.cap(t('kf4_c_readB')); U.go('scale')
+    } else if (k === 'scale') {
+      await rebalance('A', addA)
+      U.cap(t('kf4_c_scale')); U.go('scale2'); U.bubble('rebalance', el.querySelector('.kfv-main [data-id="gA"]'))
+    } else if (k === 'scale2') {
+      await rebalance('A', addA)
+      U.cap(t('kf4_c_scale2')); U.go('lag')
+    } else if (k === 'lag') {
+      await sendBatch([['A', 'A3'], ['B', 'B3'], ['C', 'C3'], ['A', 'A4'], ['B', 'B4'], ['C', 'C4']])
+      await readGroup('A', 380)
+      S.lagShown = true; draw()
+      U.cap(t('kf4_c_lag')); U.go('brk'); U.bubble('lag', el.querySelector('.kfv-main .kfv-mark.g-b'))
+    } else if (k === 'brk') {
+      await U.ask(t('kf4_q'), [t('kf4_o0'), t('kf4_o1'), t('kf4_o2')], 1)
+      const a2 = S.g.A.find(c => c.id === 'A2'); if (a2) a2.dead = true
+      draw()
+      await U.wait(500)
+      await rebalance('A')
+      await sendBatch([['A', 'A5']])
+      await readGroup('A', 480)
+      S.lagShown = true; draw()
+      U.verdict('ok', t('kf4_v')); U.cap(t('kf4_v')); U.go('free')
+    } else if (k === 'add') {
+      await rebalance('A', addA)
+      const n = alive('A').length
+      U.cap(n > 3 ? t('kf4_c_idle', { n, i: n - 3 }) : t('kf4_c_scale')); U.go('free')
+    } else if (k === 'rm') {
+      await rebalance('A', () => { S.g.A = S.g.A.filter(c => !c.dead); S.g.A.pop() })
+      U.cap(t('kf4_c_rm')); U.go('free')
+    }
+  }
+  init()
+  U.auto([['send', 1900], ['readA', 1900], ['addB', 1300], ['readB', 1900], ['scale', 1500], ['scale2', 1500], ['lag', 2600]])
+}
+
+// ═════════════════════════════════════════════════════════════
+// 5. VIZ["kafka-brokers"] — 3 brokers, each partition = leader + 2 followers; kill a broker
+// ═════════════════════════════════════════════════════════════
+kfI18n('kf5_', {
+  title: ['Kafka 5 · Brokers & replicas', 'Kafka 5 · Broker & replica'],
+  goal: ['See how copies on other brokers keep a partition alive.', 'Xem bản sao trên broker khác giữ partition sống ra sao.'],
+  s0: ['Add copies', 'Thêm bản sao'], s1: ['Write to a leader', 'Ghi vào leader'], s2: ['Spread the load', 'Chia tải'], s3: ['Kill a broker', 'Giết một broker'], s4: ['Bring it back', 'Bật lại'],
+  b_copies: ['Add 2 copies of each', 'Thêm 2 bản sao mỗi partition'], b_w0: ['Write to P0', 'Ghi vào P0'], b_w12: ['Write to P1 and P2', 'Ghi vào P1 và P2'],
+  b_brk: ['💥 Break it: kill Broker 1', '💥 Phá: giết Broker 1'], b_up: ['Restart Broker 1', 'Khởi động lại Broker 1'],
+  broker: ['Broker {n}', 'Broker {n}'], lead: ['★ leader', '★ leader'], fol: ['follower', 'follower'], down: ['✕ down', '✕ chết'],
+  app: ['App', 'App'], producer: ['producer', 'producer'], writes: ['writes', 'ghi'], repl: ['replication', 'replication'],
+  c_start: ['3 brokers (servers). Each holds the leader of one partition.', '3 broker (server). Mỗi broker giữ leader của một partition.'],
+  c_copies: ['Each partition now has 3 copies: a <b>leader</b> (solid) and 2 <b>followers</b> (faded) on other brokers.', 'Mỗi partition giờ có 3 bản: một <b>leader</b> (đậm) và 2 <b>follower</b> (mờ) trên broker khác.'],
+  c_w0: ['Producers write only to the <b>leader</b>. Followers copy it, so 3 machines hold the message.', 'Producer chỉ ghi vào <b>leader</b>. Follower chép theo, nên 3 máy giữ message.'],
+  c_w12: ['Each broker leads one partition, so writes are <b>spread</b> over all three machines.', 'Mỗi broker làm leader một partition, nên lệnh ghi được <b>chia đều</b> cho cả ba máy.'],
+  q: ['Broker 1 held P0’s leader. Kill it: what happens to P0?', 'Broker 1 giữ leader của P0. Giết nó: P0 ra sao?'],
+  o0: ['P0 is offline until Broker 1 returns', 'P0 ngừng cho tới khi Broker 1 quay lại'], o1: ['A follower becomes P0’s leader', 'Một follower lên làm leader của P0'],
+  v: ['An in-sync follower on Broker 2 was promoted: <b>failover</b>. P0 keeps taking writes.', 'Follower in-sync trên Broker 2 được đề bạt: <b>failover</b>. P0 vẫn nhận ghi.'],
+  c_up: ['Broker 1 rejoins as a follower and catches up. Leadership stays on Broker 2 for now.', 'Broker 1 quay lại làm follower và chép bù. Leader vẫn ở Broker 2 lúc này.'],
+})
+VIZ['kafka-brokers'] = function(el){
+  const W = 720, H = 300
+  let S
+  const U = kfUI(el, { title: t('kf5_title'), goal: t('kf5_goal'), w: W, h: H, minW: 580,
+    steps: ['kf5_s0', 'kf5_s1', 'kf5_s2', 'kf5_s3', 'kf5_s4'], on: act, reset: init })
+  U.PH = {
+    copies: { s: 0, a: [['copies', t('kf5_b_copies'), 'p']] },
+    w0: { s: 1, a: [['w0', t('kf5_b_w0'), 'p']] },
+    w12: { s: 2, a: [['w12', t('kf5_b_w12'), 'p']] },
+    brk: { s: 3, a: [['brk', t('kf5_b_brk'), 'px']] },
+    up: { s: 4, a: [['up', t('kf5_b_up'), 'p']] },
+    done: { s: 5, a: [] },
+  }
+  const BX = [150, 340, 530], BY = 44, BW = 170, BH = 222, RY = [84, 146, 208]
+  const pill = (b, p) => [BX[b] + 12, RY[p]]
+  const pillC = (b, p) => [BX[b] + 85, RY[p] + 20]
+  function draw(){
+    let s = prod(16, 125, 92, 60, t('kf5_app'), t('kf5_producer'))
+    s += `<line class="kfv-ar dash" x1="108" y1="26" x2="${BX[2] + BW}" y2="26"/>` + tx(116, 20, t('kf5_writes'), 'sub')
+    s += `<line class="kfv-ar dash" x1="${BX[0]}" y1="284" x2="${BX[2] + BW}" y2="284"/>` + tx(BX[0], 298, t('kf5_repl'), 'sub')
+    s += curve(U.uid, 'M62,125 C62,60 70,26 108,26', 'n', true)
+    for (let b = 0; b < 3; b++) {
+      const dead = S.dead === b
+      s += broker(BX[b], BY, BW, BH, t('kf5_broker', { n: b + 1 }) + (dead ? '  ' + t('kf5_down') : ''), dead, { id: 'b' + b })
+      for (let p = 0; p < 3; p++) {
+        const isL = S.lead[p] === b
+        if (!isL && !S.copies) continue
+        const [x, y] = pill(b, p)
+        const cls = `kfv-pill ${isL && !dead ? 'lead' : 'fol'}${S.pop[b + '' + p] ? ' kfv-pop' : ''}${S.glow === b + '' + p ? ' kfv-glow' : ''}${dead ? ' kfv-dead' : ''}`
+        S.pop[b + '' + p] = false
+        let sq = ''
+        for (let i = 0; i < Math.min(S.cnt[b][p], 4); i++) sq += `<rect class="kfv-sq" x="${x + 92 + i * 12}" y="${y + 14}" width="9" height="12" rx="2"/>`
+        s += `<g class="${cls}" data-t="${isL ? 'leader' : 'follower'}"><rect x="${x}" y="${y}" width="146" height="40" rx="10"/>${tx(x + 12, y + 18, 'P' + p, 'b')}${tx(x + 12, y + 32, isL ? t('kf5_lead') : t('kf5_fol'), 'sub', '', ' style="font-size:10.5px"')}${sq}</g>`
+      }
+    }
+    S.glow = null
+    U.draw(s)
+  }
+  function init(){
+    S = { lead: [0, 1, 2], copies: false, dead: -1, cnt: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], pop: {} }
+    draw(); U.go('copies'); U.cap(t('kf5_c_start'))
+  }
+  async function write(p){
+    const L = S.lead[p], [lx, ly] = pillC(L, p)
+    await U.fly([[62, 125], [66, 56], [108, 26], [lx, 26], [lx, ly]], 'N', 'P' + p, 800)
+    S.cnt[L][p]++; S.glow = L + '' + p; draw()
+    const fs = [0, 1, 2].filter(b => b !== L && b !== S.dead)
+    await Promise.all(fs.map(b => { const [fx, fy] = pillC(b, p); return U.fly([[lx, ly], [lx, 284], [fx, 284], [fx, fy]], 'N', 'P' + p, 700).then(() => { S.cnt[b][p]++; draw() }) }))
+  }
+  async function act(k){
+    if (k === 'copies') {
+      S.copies = true
+      for (let b = 0; b < 3; b++) for (let p = 0; p < 3; p++) if (S.lead[p] !== b) S.pop[b + '' + p] = true
+      draw(); U.cap(t('kf5_c_copies')); U.go('w0'); U.bubble('follower', el.querySelector('.kfv-main .kfv-pill.fol'))
+    } else if (k === 'w0') {
+      await write(0)
+      U.cap(t('kf5_c_w0')); U.go('w12'); U.bubble('leader', el.querySelector('.kfv-main .kfv-pill.lead'))
+    } else if (k === 'w12') {
+      await Promise.all([write(1), U.wait(250).then(() => write(2))])
+      U.cap(t('kf5_c_w12')); U.go('brk')
+    } else if (k === 'brk') {
+      await U.ask(t('kf5_q'), [t('kf5_o0'), t('kf5_o1')], 1)
+      S.dead = 0; draw()
+      await U.wait(800)
+      S.lead[0] = 1; S.glow = '10'; draw()
+      await U.wait(500)
+      await write(0)
+      U.verdict('ok', t('kf5_v')); U.cap(t('kf5_v')); U.go('up')
+    } else if (k === 'up') {
+      S.dead = -1; draw()
+      const [sx, sy] = pillC(1, 0), [dx, dy] = pillC(0, 0)
+      await U.fly([[sx, sy], [sx, 284], [dx, 284], [dx, dy]], 'N', 'P0', 700)
+      S.cnt[0][0] = S.cnt[1][0]; S.glow = '00'; draw()
+      U.cap(t('kf5_c_up')); U.go('done')
+    }
+  }
+  init()
+  U.auto([['copies', 1700], ['w0', 2100], ['w12', 2400]])
+}
+
+// ═════════════════════════════════════════════════════════════
+// 6. VIZ["kafka-acks"] — one partition, 3 copies, high watermark; acks=1 vs acks=all under a crash
+// ═════════════════════════════════════════════════════════════
+kfI18n('kf6_', {
+  title: ['Kafka 6 · Acks & high watermark', 'Kafka 6 · Acks & high watermark'],
+  goal: ['See when a message is really safe, and when an ack lies.', 'Xem khi nào message thật sự an toàn, và khi nào ack nói dối.'],
+  s0: ['Send', 'Gửi'], s1: ['Copy & commit', 'Chép & commit'], s2: ['Read below the line', 'Đọc dưới vạch'], s3: ['acks=1 + crash', 'acks=1 + sập'], s4: ['acks=all + crash', 'acks=all + sập'],
+  b_send: ['Send offset 0', 'Gửi offset 0'], b_copy: ['Followers copy it', 'Follower chép'], b_more: ['Send 2 more', 'Gửi thêm 2'],
+  b_brk1: ['💥 Break it: acks=1, kill the leader', '💥 Phá: acks=1, giết leader'], b_brk2: ['💥 Same crash with acks=all', '💥 Cùng cú sập với acks=all'],
+  app: ['App', 'App'], part: ['PARTITION P0 · 3 COPIES', 'PARTITION P0 · 3 BẢN SAO'], leader: ['Leader', 'Leader'], follower: ['Follower', 'Follower'], dead: ['✕ dead', '✕ chết'],
+  broker: ['Broker {n}', 'Broker {n}'], insync: ['in sync', 'in sync'], hw: ['high watermark', 'high watermark'], consumer: ['Reader', 'Reader'],
+  reads: ['reads 0–{n}', 'đọc 0–{n}'], readsnone: ['nothing yet', 'chưa đọc'], ack: ['✓ ack', '✓ ack'], acklost: ['✓ acked… but gone', '✓ đã ack… nhưng mất'],
+  c_start: ['One partition stored 3 times: a leader and 2 followers on other brokers.', 'Một partition lưu 3 lần: một leader và 2 follower trên broker khác.'],
+  c_send: ['The leader wrote offset 0. Followers don’t have it yet, so it is <b>not committed</b>.', 'Leader đã ghi offset 0. Follower chưa có, nên nó <b>chưa commit</b>.'],
+  c_copy: ['Every <b>in-sync replica</b> has it, so the <b>high watermark</b> moved. Only now the producer gets its ack.', 'Mọi <b>in-sync replica</b> đã có, nên <b>high watermark</b> dịch lên. Giờ producer mới nhận ack.'],
+  c_more: ['Readers only see offsets below the line, so never a message that could vanish.', 'Người đọc chỉ thấy offset dưới vạch, nên không bao giờ thấy message có thể biến mất.'],
+  q1: ['With acks=1 the leader acks offset 3, then dies before copying.', 'Với acks=1, leader ack offset 3 rồi chết trước khi follower chép.'],
+  o_safe: ['The message is safe', 'Message an toàn'], o_lost: ['It is lost, although acked', 'Mất, dù đã ack'],
+  v1: ['With <b>acks=1</b> the ack came before any follower had a copy.', 'Với <b>acks=1</b>, ack đến trước khi follower nào có bản sao.'],
+  q2: ['Same crash right after the send, but acks=all.', 'Cùng cú sập ngay sau khi gửi, nhưng acks=all.'],
+  v2: ['<b>acks=all</b> waits for every in-sync copy before the ack. Cost: one extra round trip.', '<b>acks=all</b> chờ mọi bản in-sync rồi mới ack. Giá: thêm một vòng mạng.'],
+  r1: ['acks=1', 'acks=1'], r1s: ['❌ acked, then lost', '❌ đã ack, rồi mất'], r2: ['acks=all', 'acks=all'], r2s: ['✅ safe on 2 brokers', '✅ an toàn trên 2 broker'],
+  rs: ['same crash, two settings', 'cùng cú sập, hai cấu hình'],
+})
+VIZ['kafka-acks'] = function(el){
+  const W = 700, H = 290
+  let S
+  const U = kfUI(el, { title: t('kf6_title'), goal: t('kf6_goal'), w: W, h: H, minW: 560,
+    steps: ['kf6_s0', 'kf6_s1', 'kf6_s2', 'kf6_s3', 'kf6_s4'], on: act, reset: init })
+  U.PH = {
+    send: { s: 0, a: [['send', t('kf6_b_send'), 'p']] },
+    copy: { s: 1, a: [['copy', t('kf6_b_copy'), 'p']] },
+    more: { s: 2, a: [['more', t('kf6_b_more'), 'p']] },
+    brk1: { s: 3, a: [['brk1', t('kf6_b_brk1'), 'px']] },
+    brk2: { s: 4, a: [['brk2', t('kf6_b_brk2'), 'px']] },
+    done: { s: 5, a: [] },
+  }
+  const LX = 152, LW = 104, RY = [70, 130, 190]
+  const rcy = r => RY[r] + CH / 2
+  const hwX = n => cx0(LX, LW) + n * PITCH - 3
+  function draw(){
+    let s = prod(16, 110, 96, 64, t('kf6_app'), 'producer')
+    s += `<g class="kfv-chip" data-t="acks"><rect x="26" y="184" width="76" height="22" rx="11"/>${tx(64, 199, 'acks=' + S.acks, 'b', 'middle')}</g>`
+    if (S.ackMsg) s += tx(64, 226, S.ackMsg, S.ackBad ? 'bad' : 'good', 'middle')
+    s += arrow(U.uid, 112, 142, 138, 142)
+    s += topic(140, 30, 380, 228, t('kf6_part'), 'partition')
+    if (S.hw > 0) s += `<rect class="kfv-comm" x="${cx0(LX, LW) - 5}" y="62" width="${hwX(S.hw) - cx0(LX, LW) + 5}" height="170" rx="6"/>`
+    for (let r = 0; r < 3; r++) {
+      const dead = S.dead[r], isL = S.lead === r
+      const cells = S.rows[r].map(c => c ? { k: c.k || 'N', txt: c.txt, pop: c.pop, cls: c.cls } : null)
+      S.rows[r].forEach(c => { if (c) c.pop = false })
+      const lbl = dead ? t('kf6_dead') : isL ? t('kf6_leader') : t('kf6_follower')
+      s += lane(LX, RY[r], { n: 6, lw: LW, cells, label: lbl, sub: t('kf6_broker', { n: r + 1 }) + (!dead && !isL ? ' · ' + t('kf6_insync') : ''), t: isL ? 'leader' : 'follower', cls: dead ? 'kfv-dead' : S.glowRow === r ? 'kfv-glow' : '' })
+    }
+    S.glowRow = -1
+    const hx = hwX(S.hw)
+    s += `<g class="kfv-hw${S.hwGlow ? ' kfv-glow' : ''}" data-t="hw"><line x1="${hx}" y1="56" x2="${hx}" y2="236"/><rect x="${hx - 52}" y="236" width="104" height="18" rx="9"/>${tx(hx, 249, t('kf6_hw'), '', 'middle')}</g>`
+    S.hwGlow = false
+    s += arrow(U.uid, 520, 142, 576, 142)
+    s += cons(608, 142, 30, t('kf6_consumer'), { sub: S.read ? t('kf6_reads', { n: S.read - 1 }) : t('kf6_readsnone'), id: 'rd', small: true })
+    U.draw(s)
+    if (S.r1 || S.r2) {
+      U.under(`<div class="kfv-cmp"><div class="kfv-cp lose"><h5>${t('kf6_r1')}</h5><p>${t('kf6_rs')}</p><div class="kfv-res bad">${t('kf6_r1s')}</div></div><div class="kfv-cp${S.r2 ? ' win' : ''}"><h5>${t('kf6_r2')}</h5><p>${t('kf6_rs')}</p><div class="kfv-res ok">${S.r2 ? t('kf6_r2s') : '…'}</div></div></div>`)
+    }
+  }
+  function base(n){
+    S.rows = [0, 1, 2].map(() => Array(6).fill(null))
+    for (let r = 0; r < 3; r++) for (let i = 0; i < n; i++) S.rows[r][i] = { txt: 'm' + i }
+    S.dead = [false, false, false]; S.lead = 0; S.hw = n; S.read = n
+  }
+  function init(){
+    S = { acks: 'all', ackMsg: '', ackBad: false, r1: false, r2: false }
+    base(0); draw(); U.go('send'); U.cap(t('kf6_c_start'))
+  }
+  const P = [112, 142]
+  const toLead = i => [P, [140, rcy(S.lead)], cellC(LX, RY[S.lead], i, LW)]
+  async function sendTo(i){ await U.fly(toLead(i), 'N', 'm' + i, 600); S.rows[S.lead][i] = { txt: 'm' + i, pop: true }; draw() }
+  async function copy(i){
+    const src = cellC(LX, RY[S.lead], i, LW)
+    await Promise.all([0, 1, 2].filter(r => r !== S.lead && !S.dead[r]).map(r => U.fly([src, cellC(LX, RY[r], i, LW)], 'N', 'm' + i, 550).then(() => { S.rows[r][i] = { txt: 'm' + i, pop: true }; draw() })))
+  }
+  async function ackBack(bad){
+    await U.fly([cellC(LX, RY[S.lead], S.hw > 0 ? S.hw - 1 : 0, LW), [140, rcy(S.lead)], P], 'ok', '✓', 500)
+    S.ackMsg = bad ? t('kf6_acklost') : t('kf6_ack'); S.ackBad = !!bad; draw()
+  }
+  async function readUpTo(n){
+    for (let i = S.read; i < n; i++) { await U.fly([cellC(LX, RY[S.lead], i, LW), [520, rcy(S.lead)], [580, 142]], 'N', 'm' + i, 420); S.read = i + 1; draw() }
+  }
+  async function act(k){
+    if (k === 'send') {
+      await sendTo(0)
+      U.cap(t('kf6_c_send')); U.go('copy')
+    } else if (k === 'copy') {
+      await copy(0)
+      S.hw = 1; S.hwGlow = true; draw()
+      await ackBack(false)
+      U.cap(t('kf6_c_copy')); U.go('more'); U.bubble('hw')
+    } else if (k === 'more') {
+      S.ackMsg = ''
+      for (const i of [1, 2]) { await sendTo(i); await copy(i); S.hw = i + 1; S.hwGlow = true; draw() }
+      await readUpTo(3)
+      U.cap(t('kf6_c_more')); U.go('brk1')
+    } else if (k === 'brk1') {
+      await U.ask(t('kf6_q1'), [t('kf6_o_safe'), t('kf6_o_lost')], 1)
+      S.acks = '1'; S.ackMsg = ''; draw()
+      await sendTo(3)
+      await U.fly([cellC(LX, RY[0], 3, LW), [140, rcy(0)], P], 'ok', '✓', 450)
+      S.ackMsg = t('kf6_ack'); draw()
+      S.dead[0] = true; S.rows[0][3].cls = 'lost'; draw()
+      await U.wait(700)
+      S.lead = 1; S.glowRow = 1; S.rows[1][3] = { k: 'X', txt: '?', cls: 'lost', pop: true }; S.ackMsg = t('kf6_acklost'); S.ackBad = true; S.r1 = true; draw()
+      U.verdict('bad', t('kf6_v1')); U.cap(t('kf6_v1')); U.go('brk2')
+    } else if (k === 'brk2') {
+      await U.ask(t('kf6_q2'), [t('kf6_o_lost'), t('kf6_o_safe')], 1)
+      base(3); S.acks = 'all'; S.ackMsg = ''; S.ackBad = false; draw()
+      await U.wait(300)
+      await sendTo(3); await copy(3)
+      S.hw = 4; S.hwGlow = true; draw()
+      await ackBack(false)
+      S.dead[0] = true; draw()
+      await U.wait(700)
+      S.lead = 1; S.glowRow = 1; S.r2 = true; draw()
+      await readUpTo(4)
+      U.verdict('ok', t('kf6_v2')); U.cap(t('kf6_v2')); U.go('done')
+    }
+  }
+  init()
+  U.auto([['send', 1500], ['copy', 2300], ['more', 4400]])
+}
+
+// ═════════════════════════════════════════════════════════════
+// 7. VIZ["kafka-commit"] — commit after work; crash before commit (dup), auto-commit (lost), poison → DLT
+// ═════════════════════════════════════════════════════════════
+kfI18n('kf7_', {
+  title: ['Kafka 7 · Commits & failures', 'Kafka 7 · Commit & sự cố'],
+  goal: ['See where a crash causes duplicates, losses or a stuck partition.', 'Xem cú sập ở đâu gây trùng, mất, hoặc kẹt partition.'],
+  s0: ['Process, then commit', 'Xử lý rồi commit'], s1: ['Crash before commit', 'Sập trước commit'], s2: ['Commit too early', 'Commit quá sớm'], s3: ['Poison message', 'Poison message'], s4: ['Park it in a DLT', 'Đưa vào DLT'],
+  b_p0: ['Read, process, commit', 'Đọc, xử lý, commit'], b_b1: ['💥 Crash before commit', '💥 Sập trước khi commit'], b_b2: ['💥 Auto-commit, then crash', '💥 Auto-commit rồi sập'],
+  b_poison: ['💥 Send a broken message', '💥 Gửi message hỏng'], b_dlq: ['Park it in the DLT', 'Đưa nó vào DLT'],
+  part: ['PARTITION · payments', 'PARTITION · payments'], committed: ['committed', 'committed'], consumer: ['Consumer', 'Consumer'],
+  db: ['CHARGES (DB)', 'CHARGES (DB)'], dlt: ['DEAD-LETTER TOPIC · payments.DLT', 'DEAD-LETTER TOPIC · payments.DLT'],
+  st_proc: ['processing {m}…', 'đang xử lý {m}…'], st_crash: ['💥 crashed', '💥 sập'], st_restart: ['restart → offset {n}', 'khởi động lại → offset {n}'],
+  st_auto: ['auto-commit!', 'auto-commit!'], st_retry: ['✕ retry {i}/3', '✕ retry {i}/3'], st_ok: ['idle', 'rảnh'], blocked: ['⛔ partition blocked behind m3', '⛔ partition kẹt sau m3'],
+  r_ok: ['{m} charged ✓', '{m} đã trừ ✓'], r_dup: ['{m} charged ×2', '{m} bị trừ ×2'], r_miss: ['{m} never charged', '{m} chưa bao giờ trừ'],
+  c_start: ['A consumer charges a card for each payment message.', 'Một consumer trừ tiền thẻ cho mỗi message payment.'],
+  c_p0: ['Process first, then <b>commit</b>: the bookmark now says the next read is offset 1.', 'Xử lý trước, rồi <b>commit</b>: bookmark giờ nói lần đọc tới là offset 1.'],
+  q1: ['m1 gets charged, then the consumer crashes before it commits.', 'm1 đã bị trừ tiền, rồi consumer sập trước khi commit.'],
+  o_skip: ['m1 is skipped', 'm1 bị bỏ qua'], o_dup: ['m1 is charged twice', 'm1 bị trừ hai lần'], o_fine: ['All fine', 'Không sao'],
+  v1: ['A crash before the commit replays m1: <b>at-least-once</b>. Make the charge idempotent.', 'Sập trước commit thì m1 bị đọc lại: <b>at-least-once</b>. Làm việc trừ tiền idempotent.'],
+  q2: ['Auto-commit saves the bookmark while m2 is still processing. Then a crash.', 'Auto-commit lưu bookmark khi m2 còn đang xử lý. Rồi sập.'],
+  o_twice: ['m2 is charged twice', 'm2 bị trừ hai lần'], o_never: ['m2 is never charged', 'm2 không bao giờ được trừ'],
+  v2: ['The commit ran before the work finished: <b>at-most-once</b>. m2 is lost.', 'Commit chạy trước khi xong việc: <b>at-most-once</b>. m2 bị mất.'],
+  q3: ['m3 is broken JSON and fails every time. What about m4 and m5?', 'm3 là JSON hỏng, lần nào cũng lỗi. Còn m4 và m5?'],
+  o_norm: ['They are processed normally', 'Được xử lý bình thường'], o_wait: ['They wait behind m3', 'Phải chờ sau m3'],
+  v3: ['A <b>poison message</b> fails every retry and blocks everything behind it.', '<b>Poison message</b> lỗi mọi lần retry và chặn mọi thứ phía sau.'],
+  c_dlq: ['After 3 tries m3 is parked in the <b>dead-letter topic</b>. The lane moves on; fix m3 later.', 'Sau 3 lần thử, m3 được đỗ vào <b>dead-letter topic</b>. Làn chạy tiếp; sửa m3 sau.'],
+})
+VIZ['kafka-commit'] = function(el){
+  const W = 700, H = 290
+  let S
+  const U = kfUI(el, { title: t('kf7_title'), goal: t('kf7_goal'), w: W, h: H, minW: 560,
+    steps: ['kf7_s0', 'kf7_s1', 'kf7_s2', 'kf7_s3', 'kf7_s4'], on: act, reset: init })
+  U.PH = {
+    p0: { s: 0, a: [['p0', t('kf7_b_p0'), 'p']] },
+    b1: { s: 1, a: [['b1', t('kf7_b_b1'), 'px']] },
+    b2: { s: 2, a: [['b2', t('kf7_b_b2'), 'px']] },
+    poison: { s: 3, a: [['poison', t('kf7_b_poison'), 'px']] },
+    dlq: { s: 4, a: [['dlq', t('kf7_b_dlq'), 'p']] },
+    done: { s: 5, a: [] },
+  }
+  const LX = 28, LY = 82, CX = 404, CY = 97
+  function draw(){
+    let s = topic(16, 38, 300, 98, t('kf7_part'), 'partition')
+    const cells = S.cells.map(c => c ? Object.assign({}, c) : null)
+    S.cells.forEach(c => { if (c) c.pop = false })
+    s += lane(LX, LY, { n: 6, label: 'P0', cells, marks: [{ at: S.bm, g: 'c', txt: t('kf7_committed'), glow: S.bmGlow, t: 'commit' }] })
+    S.bmGlow = false
+    if (S.blocked) s += tx(LX, 158, t('kf7_blocked'), 'bad')
+    s += arrow(U.uid, 316, 97, 370, 97)
+    s += cons(CX, CY, 32, t('kf7_consumer'), { cls: S.crashed ? 'down' : '', small: true, id: 'cons', sub: S.st, subCls: S.stCls || 'sub' })
+    s += arrow(U.uid, 436, 97, 476, 97)
+    s += `<g class="kfv-db" data-t="db"><rect x="478" y="38" width="206" height="160" rx="10"/>${tx(490, 56, t('kf7_db'), 'lbl')}</g>`
+    S.rows.forEach((r, i) => {
+      s += `<g class="kfv-row ${r.cls}${r.pop ? ' kfv-pop' : ''}"><rect x="490" y="${66 + i * 25}" width="182" height="21" rx="6"/>${tx(500, 66 + i * 25 + 15, r.txt)}</g>`
+      r.pop = false
+    })
+    if (S.dlt) {
+      s += `<g class="${S.dltPop ? 'kfv-pop' : ''}">` + topic(16, 186, 300, 84, t('kf7_dlt'), 'dlt') + lane(LX, 222, { n: 3, label: 'P0', cells: S.dcells, ofs: false }) + '</g>'
+      S.dltPop = false
+    }
+    U.draw(s)
+  }
+  function init(){
+    S = { cells: [0, 1, 2].map(i => ({ k: 'N', txt: 'm' + i })), bm: 0, rows: [], st: t('kf7_st_ok'), stCls: '', crashed: false, dlt: false, dcells: [] }
+    draw(); U.go('p0'); U.cap(t('kf7_c_start'))
+  }
+  const C = [CX, CY]
+  const read = i => U.fly([cellC(LX, LY, i), [316, 97], [CX - 20, CY]], S.cells[i].k, S.cells[i].txt, 480)
+  const charge = m => U.fly([[CX + 20, CY], [478, 97], [560, 97]], 'N', m, 420)
+  const status = (st, cls) => { S.st = st; S.stCls = cls || ''; draw() }
+  const row = (txt, cls) => { S.rows.push({ txt, cls, pop: true }); draw() }
+  async function crashRestart(from){
+    S.crashed = true; status(t('kf7_st_crash'), 'bad'); U.glow('[data-id="cons"]')
+    await U.wait(700)
+    S.crashed = false; status(t('kf7_st_restart', { n: from }), 'warn')
+    await U.wait(600)
+  }
+  async function act(k){
+    if (k === 'p0') {
+      await read(0); status(t('kf7_st_proc', { m: 'm0' }))
+      await U.wait(350); await charge('m0'); row(t('kf7_r_ok', { m: 'm0' }), 'ok')
+      await U.wait(250); S.bm = 1; S.bmGlow = true; status(t('kf7_st_ok'))
+      U.cap(t('kf7_c_p0')); U.go('b1'); U.bubble('commit')
+    } else if (k === 'b1') {
+      await U.ask(t('kf7_q1'), [t('kf7_o_skip'), t('kf7_o_dup'), t('kf7_o_fine')], 1)
+      await read(1); status(t('kf7_st_proc', { m: 'm1' }))
+      await U.wait(300); await charge('m1'); row(t('kf7_r_ok', { m: 'm1' }), 'ok')
+      await crashRestart(1)
+      await read(1); status(t('kf7_st_proc', { m: 'm1' }))
+      await U.wait(300); await charge('m1')
+      S.rows[S.rows.length - 1] = { txt: t('kf7_r_dup', { m: 'm1' }), cls: 'dup', pop: true }
+      S.bm = 2; S.bmGlow = true; status(t('kf7_st_ok'))
+      U.verdict('warn', t('kf7_v1')); U.cap(t('kf7_v1')); U.go('b2')
+    } else if (k === 'b2') {
+      await U.ask(t('kf7_q2'), [t('kf7_o_twice'), t('kf7_o_never')], 1)
+      await read(2); status(t('kf7_st_proc', { m: 'm2' }))
+      await U.wait(400); S.bm = 3; S.bmGlow = true; status(t('kf7_st_auto'), 'warn')
+      await U.wait(600)
+      await crashRestart(3)
+      row(t('kf7_r_miss', { m: 'm2' }), 'miss'); status(t('kf7_st_ok'))
+      U.verdict('bad', t('kf7_v2')); U.cap(t('kf7_v2')); U.go('poison')
+    } else if (k === 'poison') {
+      await U.ask(t('kf7_q3'), [t('kf7_o_norm'), t('kf7_o_wait')], 1)
+      S.cells[3] = { k: 'X', txt: 'm3', pop: true }; S.cells[4] = { k: 'N', txt: 'm4', pop: true, cls: 'wait' }; S.cells[5] = { k: 'N', txt: 'm5', pop: true, cls: 'wait' }; draw()
+      await U.wait(400)
+      for (let i = 1; i <= 3; i++) {
+        await read(3); status(t('kf7_st_retry', { i }), 'bad'); U.glow('[data-id="cons"]')
+        await U.wait(380)
+      }
+      S.blocked = true; draw(); U.bubble('poison', el.querySelector('.kfv-main .kfv-cell.k-X'))
+      U.verdict('warn', t('kf7_v3')); U.cap(t('kf7_v3')); U.go('dlq')
+    } else if (k === 'dlq') {
+      S.dlt = true; S.dltPop = true; draw()
+      await U.wait(350)
+      await U.fly([[CX, CY + 32], [CX, 237], [316, 237], cellC(LX, 222, 0)], 'X', 'm3', 800)
+      S.dcells[0] = { k: 'X', txt: 'm3', pop: true }; S.cells[3].cls = 'read'; S.bm = 4; S.bmGlow = true; S.blocked = false
+      S.cells[4].cls = ''; S.cells[5].cls = ''; status(t('kf7_st_ok'))
+      for (const i of [4, 5]) {
+        await read(i); await charge('m' + i); row(t('kf7_r_ok', { m: 'm' + i }), 'ok'); S.bm = i + 1; S.bmGlow = true; draw()
+      }
+      U.cap(t('kf7_c_dlq')); U.go('done'); U.bubble('dlt')
+    }
+  }
+  init()
+  U.auto([['p0', 2600]])
+}
+
+// ═════════════════════════════════════════════════════════════
+// 8. VIZ["kafka-journey"] — capstone: one message through the whole cluster, then diagnose
+// ═════════════════════════════════════════════════════════════
+kfI18n('kf8_', {
+  title: ['Kafka 8 · Journey of one message', 'Kafka 8 · Hành trình của một message'],
+  goal: ['Follow one payment through every station, then diagnose real failures.', 'Theo một payment qua từng trạm, rồi chẩn đoán sự cố thật.'],
+  s0: ['Send', 'Gửi'], s1: ['Store & copy', 'Lưu & chép'], s2: ['Commit & ack', 'Commit & ack'], s3: ['Consume', 'Tiêu thụ'], s4: ['Commit offset', 'Commit offset'],
+  b_go: ['Next station ▸ ({i}/9)', 'Trạm tiếp ▸ ({i}/9)'], b_diag: ['Diagnose a symptom', 'Chẩn đoán triệu chứng'],
+  app: ['Payments', 'Payments'], producer: ['producer', 'producer'], part: ['partitioner', 'partitioner'], formula: ['hash(key) % 3', 'hash(key) % 3'],
+  b1: ['Broker 1 · P0 leader', 'Broker 1 · P0 leader'], b2: ['Broker 2 · P0 follower', 'Broker 2 · P0 follower'], b3: ['Broker 3 · P0 follower', 'Broker 3 · P0 follower'],
+  hw: ['high watermark', 'high watermark'], ack: ['ack', 'ack'], group: ['GROUP billing', 'GROUP billing'], proc: ['process', 'xử lý'], procs: ['DB write', 'ghi DB'],
+  off: ['committed offsets', 'committed offsets'], offs: ['billing · P0 → {n}', 'billing · P0 → {n}'], commit: ['commit', 'commit'],
+  st1: ['① The <b>producer</b> sends a payment with key acct-7.', '① <b>Producer</b> gửi một payment với key acct-7.'],
+  st2: ['② The <b>partitioner</b> hashes the key: hash(acct-7) % 3 = 0, so partition P0.', '② <b>Partitioner</b> hash key: hash(acct-7) % 3 = 0, nên vào partition P0.'],
+  st3: ['③ It is appended to P0’s <b>leader</b> on Broker 1, at offset 0.', '③ Nó được ghi nối vào <b>leader</b> của P0 trên Broker 1, ở offset 0.'],
+  st4: ['④ <b>Followers</b> on Brokers 2 and 3 copy it. Together they are the ISR.', '④ <b>Follower</b> trên Broker 2 và 3 chép nó. Cùng nhau họ là ISR.'],
+  st5: ['⑤ Every in-sync copy has it: the <b>high watermark</b> moves. It is committed.', '⑤ Mọi bản in-sync đều có: <b>high watermark</b> dịch lên. Nó đã commit.'],
+  st6: ['⑥ With acks=all the producer gets its <b>ack</b> only now.', '⑥ Với acks=all, producer chỉ nhận <b>ack</b> lúc này.'],
+  st7: ['⑦ A <b>consumer</b> in group billing polls P0 and gets the message.', '⑦ Một <b>consumer</b> trong group billing poll P0 và nhận message.'],
+  st8: ['⑧ It does the real work: writes the charge to the database.', '⑧ Nó làm việc thật: ghi khoản trừ tiền vào database.'],
+  st9: ['⑨ Then it <b>commits</b> offset 1, the group’s bookmark. Journey done.', '⑨ Rồi nó <b>commit</b> offset 1, bookmark của group. Hết hành trình.'],
+  c_start: ['One payment is about to travel through the whole cluster.', 'Một payment sắp đi qua cả cluster.'],
+  c_map: ['That is the whole journey. Every part is tappable for its meaning.', 'Đó là toàn bộ hành trình. Chạm vào từng phần để xem nghĩa.'],
+  n_map: ['tap any part for its meaning, or click <b>Diagnose a symptom</b>.', 'chạm vào từng phần để xem nghĩa, hoặc bấm <b>Chẩn đoán triệu chứng</b>.'],
+  n_diag: ['pick a symptom, then guess where to look first.', 'chọn một triệu chứng, rồi đoán nên xem chỗ nào trước.'],
+  c_diag: ['Production symptoms. Each one points at a station on the map.', 'Triệu chứng trên production. Mỗi cái chỉ về một trạm trên sơ đồ.'],
+  y0: ['Lag keeps growing', 'Lag tăng mãi'], y1: ['Acked messages lost after a crash', 'Message đã ack bị mất sau sự cố'], y2: ['Duplicates after a restart', 'Bị trùng sau khi restart'], y3: ['One account out of order', 'Một account sai thứ tự'],
+  where: ['“{y}”: where do you look first?', '“{y}”: nên xem chỗ nào trước?'],
+  n_part: ['Partitioner / key', 'Partitioner / key'], n_fol: ['Followers', 'Follower'], n_cons: ['Consumers', 'Consumer'], n_ack: ['acks setting', 'Cấu hình acks'], n_commit: ['Offset commit', 'Commit offset'], n_lead: ['Leader', 'Leader'],
+  a0: ['Consumers are too few or too slow. Add consumers (up to partitions) or speed up processing.', 'Consumer quá ít hoặc quá chậm. Thêm consumer (tối đa bằng số partition) hoặc xử lý nhanh hơn.'],
+  a1: ['acks=1 acked before followers copied. Use acks=all with min.insync.replicas=2.', 'acks=1 ack trước khi follower chép. Dùng acks=all với min.insync.replicas=2.'],
+  a2: ['A crash between processing and commit replays messages. Make processing idempotent.', 'Sập giữa xử lý và commit thì message bị đọc lại. Làm xử lý idempotent.'],
+  a3: ['A missing or changed key, or new partitions, split one account across lanes.', 'Thiếu key, đổi key, hoặc thêm partition làm một account rải ra nhiều làn.'],
+})
+VIZ['kafka-journey'] = function(el){
+  const W = 760, H = 320
+  let S
+  const U = kfUI(el, { title: t('kf8_title'), goal: t('kf8_goal'), w: W, h: H, minW: 620,
+    steps: ['kf8_s0', 'kf8_s1', 'kf8_s2', 'kf8_s3', 'kf8_s4'], on: act, reset: init })
+  const STRIP = [0, 0, 1, 1, 2, 2, 3, 3, 4]
+  const SYM = [
+    { opts: ['n_part', 'n_cons', 'n_fol'], ok: 1, hl: ['cons', 'proc'] },
+    { opts: ['n_part', 'n_ack', 'n_commit'], ok: 1, hl: ['ack', 'follow', 'hw'] },
+    { opts: ['n_commit', 'n_lead', 'n_part'], ok: 0, hl: ['proc', 'commit'] },
+    { opts: ['n_fol', 'n_ack', 'n_part'], ok: 2, hl: ['part'] },
+  ]
+  U.PH = {
+    journey: { s: 0, a: () => [['go', t('kf8_b_go', { i: S.st + 1 }), 'p']] },
+    map: { s: 5, a: [['diag', t('kf8_b_diag'), 'p']], n: () => t('kf8_n_map') },
+    diag: { s: 5, a: () => SYM.map((x, i) => ['y' + i, (S.solved[i] ? '✓ ' : '') + t('kf8_y' + i), S.solved.indexOf(false) === i ? 'p' : '']), n: () => S.solved.every(Boolean) ? t('kfv_done') : t('kf8_n_diag') },
+  }
+  const BX = 262, BW = 232, BYS = [20, 124, 228], BH = 74
+  const LX = 274, LYS = BYS.map(y => y + 34)
+  const hwX = n => cx0(LX) + n * PITCH - 3
+  const cls = st => (S.on === st ? ' kfv-on' : '') + (S.sus.includes(st) ? ' kfv-sus' : '')
+  function draw(){
+    let s = ''
+    s += `<g class="${cls('send')}">${prod(16, 128, 90, 60, t('kf8_app'), t('kf8_producer'))}</g>`
+    s += arrow(U.uid, 106, 158, 126, 158)
+    s += `<g class="${cls('part')}" data-t="partitioner"><rect class="kfv-shape" x="128" y="133" width="100" height="50" rx="10"/>${tx(178, 154, t('kf8_part'), 'b', 'middle', ' style="font-size:12px"')}${tx(178, 170, t('kf8_formula'), 'sub', 'middle')}</g>`
+    s += curve(U.uid, 'M228,150 C250,150 244,69 270,69')
+    s += `<g class="${cls('ack')}" data-t="acks">${curve(U.uid, 'M262,34 C170,8 74,36 61,124', S.step >= 6 ? 'g' : 'n', true)}${tx(150, 24, t('kf8_ack'), S.step >= 6 ? 'good' : 'sub', 'middle')}</g>`
+    for (let b = 0; b < 3; b++) {
+      const st = b === 0 ? 'leader' : 'follow'
+      s += `<g class="${cls(st)}">${broker(BX, BYS[b], BW, BH, t('kf8_b' + (b + 1)))}</g>`
+      const has = b === 0 ? S.step >= 3 : S.step >= 4
+      s += lane(LX, LYS[b], { n: 5, label: 'P0', cells: has ? [{ k: 'A', txt: 'A' }] : [], ofs: false, t: b === 0 ? 'leader' : 'follower' })
+    }
+    s += curve(U.uid, 'M494,76 C528,100 528,150 497,170', S.step >= 4 ? 'k' : 'n', true)
+    s += curve(U.uid, 'M494,76 C546,140 546,240 497,274', S.step >= 4 ? 'k' : 'n', true)
+    const hx = hwX(S.step >= 5 ? 1 : 0)
+    s += `<g class="kfv-hw${cls('hw')}" data-t="hw"><line x1="${hx}" y1="18" x2="${hx}" y2="304"/><rect x="${hx - 50}" y="2" width="100" height="17" rx="8.5"/>${tx(hx, 14.5, t('kf8_hw'), '', 'middle')}</g>`
+    s += `<g class="${cls('cons')}">${group(560, 36, 184, 268, t('kf8_group'), 'a')}</g>`
+    s += curve(U.uid, 'M494,64 C540,64 560,120 588,120', S.step >= 7 ? 'a' : 'n')
+    s += `<g class="${cls('cons')}">${cons(612, 120, 22, 'C1', { cls: 'g-a', small: true })}</g>`
+    s += arrow(U.uid, 634, 120, 658, 120)
+    s += `<g class="${cls('proc')}" data-t="db"><rect class="kfv-shape" x="660" y="96" width="76" height="48" rx="10"/>${tx(698, 117, t('kf8_proc'), 'b', 'middle', ' style="font-size:12px"')}${tx(698, 133, t('kf8_procs'), 'sub', 'middle')}</g>`
+    s += arrow(U.uid, 612, 142, 612, 210, S.step >= 9 ? 'a' : 'n') + tx(620, 182, t('kf8_commit'), 'sub')
+    s += `<g class="${cls('commit')}" data-t="commit"><rect class="kfv-shape" x="572" y="212" width="164" height="48" rx="10"/>${tx(654, 232, t('kf8_off'), 'b', 'middle', ' style="font-size:12px"')}${tx(654, 249, t('kf8_offs', { n: S.step >= 9 ? 1 : 0 }), S.step >= 9 ? 'good' : 'sub', 'middle')}</g>`
+    U.draw(s)
+  }
+  function init(){
+    S = { st: 0, step: 0, on: '', sus: [], solved: [false, false, false, false] }
+    draw(); U.go('journey'); U.cap(t('kf8_c_start'))
+  }
+  const L0 = cellC(LX, LYS[0], 0), L1 = cellC(LX, LYS[1], 0), L2 = cellC(LX, LYS[2], 0)
+  const STATIONS = [
+    ['send', () => U.fly([[16, 158], [61, 158]], 'A', 'A', 450)],
+    ['part', () => U.fly([[106, 158], [178, 158]], 'A', 'A', 500)],
+    ['leader', () => U.fly([[178, 158], [228, 150], [250, 110], [270, 69], L0], 'A', 'A', 650)],
+    ['follow', () => Promise.all([U.fly([L0, [494, 76], [521, 122], [497, 170], L1], 'A', 'A', 750), U.fly([L0, [494, 76], [534, 176], [497, 274], L2], 'A', 'A', 850)])],
+    ['hw', () => U.wait(450)],
+    ['ack', () => U.fly([[262, 34], [170, 14], [90, 46], [61, 124]], 'ok', '✓', 700)],
+    ['cons', () => U.fly([L0, [494, 64], [560, 100], [612, 120]], 'A', 'A', 650)],
+    ['proc', () => U.fly([[612, 120], [698, 120]], 'A', 'A', 450)],
+    ['commit', () => U.fly([[612, 142], [612, 236]], 'ok', '1', 450)],
+  ]
+  async function act(k){
+    if (k === 'go') {
+      const i = S.st, [st, run] = STATIONS[i]
+      S.on = st; draw(); U.steps(STRIP[i])
+      await run()
+      S.step = i + 1; S.st = i + 1; draw()
+      U.cap(t('kf8_st' + (i + 1)))
+      if (S.st >= 9) { S.on = ''; draw(); U.cap(t('kf8_c_map')); U.go('map') }
+      else { U.go('journey'); U.steps(STRIP[S.st]) }
+    } else if (k === 'diag') {
+      U.cap(t('kf8_c_diag')); U.go('diag')
+    } else if (k[0] === 'y') {
+      const i = +k.slice(1), sy = SYM[i]
+      S.sus = []; draw(); U.banner('')
+      const opts = sy.opts.map(o => t('kf8_' + o))
+      await U.ask(t('kf8_where', { y: t('kf8_y' + i) }), opts, sy.ok)
+      S.sus = sy.hl; S.solved[i] = true; draw()
+      U.verdict('ok', `<b>${opts[sy.ok]}.</b> ${t('kf8_a' + i)}`); U.cap(t('kf8_a' + i)); U.go('diag')
+    }
+  }
+  init()
+  U.auto(STATIONS.map(() => ['go', 1350]))
+}
+
 })()

@@ -1,920 +1,1084 @@
-// ── Reliability simulations (rel-w19) ─────────────────────────────
-// rel-breaker     retry storm, backoff + jitter, circuit breaker state machine
-// rel-idempotency two requests racing on one idempotency key; crash + lease recovery
-// rel-outbox      dual write vs transactional outbox; relay crash; inbox dedupe
-// rel-saga        order → payment → inventory → shipping with compensations
+// ── Reliability simulations (rel-w19), visual-guide anatomy ──
+// rel-breaker     A → B request stream, retry timelines (no jitter / jitter / breaker), traffic-light breaker
+// rel-idempotency two requests racing on a timeline; check-then-insert vs unique claim; crash + lease
+// rel-outbox      App → DB(orders + outbox) → relay → broker → consumer; a token walks; crash points are clickable gaps
+// rel-saga        four services in a chain; a failure runs compensation arrows back
 ;(function(){
 
-// ── small shared helpers (local to this file) ──
-function relBtn(act, val, label, on, cls){
-  return `<button type="button" class="viz-btn${on ? ' on' : ''}${cls ? ' ' + cls : ''}" data-act="${act}"` +
-    `${val !== undefined ? ` data-val="${val}"` : ''} aria-pressed="${on ? 'true' : 'false'}">${label}</button>`
+// register {key: [en, vi]}; **term** becomes bold
+function reg(map){
+  const en = {}, vi = {}
+  const b = s => s.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+  Object.keys(map).forEach(function(k){ en[k] = b(map[k][0]); vi[k] = b(map[k][1]) })
+  vzI18n(en, vi)
 }
-function relRow(html){ return `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 .6rem">${html}</div>` }
-function relBox(title, inner){
-  return `<div style="flex:1 1 200px;min-width:0;border:1px solid var(--border);border-radius:8px;padding:.5rem .6rem;background:var(--bg2)">` +
-    `<div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:.3rem">${title}</div>${inner}</div>`
+
+// ───────────── shared kit: tap-for-definition bubbles, predict-first, score ─────────────
+const KCSS = `<style>
+.rx-goal{display:block;text-transform:none;letter-spacing:0;font-size:15px;line-height:1.4;font-weight:700;color:var(--text)}
+.rx-chip{display:inline-flex;align-items:center;min-height:28px;padding:2px 10px;margin:2px;border-radius:999px;font-size:12px;font-weight:700;border:1.5px solid var(--accent-lt);background:var(--accent-bg);color:var(--accent);cursor:help}
+.rx-bub{position:absolute;z-index:6;width:max-content;max-width:230px;padding:7px 11px;border-radius:10px;font-size:12.5px;line-height:1.4;font-weight:600;background:var(--text);color:var(--bg);box-shadow:0 6px 18px rgba(0,0,0,.28);pointer-events:none;animation:rx-pop .18s ease-out}
+@keyframes rx-pop{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@keyframes rx-pop2{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
+.rx-ask{margin-top:.7rem;padding:.6rem .8rem;border:1.5px dashed var(--amber);background:var(--amber-bg);border-radius:var(--radius)}
+.rx-q{font-weight:700;font-size:13.5px;margin-bottom:.45rem}
+.rx-opts,.rx-acts{display:flex;flex-wrap:wrap;gap:8px}
+.rx-opts .viz-btn,.rx-acts .viz-btn,.rx-seg .viz-btn,.rx-foot .viz-btn{min-height:40px;padding:8px 14px;font-size:13px}
+.rx-verdict{margin-top:.6rem;padding:.45rem .75rem;border-radius:var(--radius);font-size:13px;font-weight:700;border:1.5px solid;line-height:1.45;animation:rx-pop .25s ease-out}
+.rx-verdict.ok{border-color:var(--green-lt);background:var(--green-bg);color:var(--green)}
+.rx-verdict.no{border-color:var(--amber-lt);background:var(--amber-bg);color:var(--text)}
+.rx-verdict.bad{border-color:var(--red-lt);background:var(--red-bg);color:var(--red)}
+.rx-score{margin-left:auto}
+.rx-seg{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:.6rem}
+@media (prefers-reduced-motion:reduce){.rx-bub,.rx-verdict{animation:none}}
+</style>`
+
+function chipH(def, label){ return `<span class="rx-chip" role="button" tabindex="0" data-def="${def}">ⓘ ${label}</span>` }
+function footH(){
+  return `<div class="rx-slot"></div><div class="vz-controls rx-foot"><span class="rx-acts"></span>` +
+    `<button type="button" class="viz-btn viz-btn-reset" data-vz="reset">${t('vz_reset')}</button><span class="rx-score"></span></div>`
 }
-function relCode(s){ return `<code style="display:block;white-space:pre-wrap;font-size:11px;line-height:1.45;margin-top:3px;color:var(--text)">${vzEsc(s)}</code>` }
-function relBanner(ok, html){
-  return `<div role="status" style="margin-top:.6rem;padding:.45rem .7rem;border-radius:6px;font-size:13px;font-weight:700;` +
-    `border:1px solid var(${ok ? '--green-lt' : '--red-lt'});background:var(${ok ? '--green-bg' : '--red-bg'});color:var(${ok ? '--green' : '--red'})">${html}</div>`
-}
-// play/pause driver around vzTick; stepFn returns false when there is nothing left to do
-function relPlayer(el, stepFn, baseMs){
-  const P = { id: null, speed: 'normal' }
-  function label(){ const b = el.querySelector('[data-vz="play"]'); if (b) b.textContent = P.id ? t('vz_pause') : t('vz_play') }
-  P.stop = function(){ if (P.id) { clearInterval(P.id); P.id = null } label() }
-  P.start = function(){
-    if (P.id) clearInterval(P.id)
-    P.id = vzTick(el, function(){ if (stepFn() === false) P.stop() }, vzSpeedMs(baseMs, P.speed))
-    label()
+
+reg({
+  rx_pick: ['Pick what you think will happen.', 'Hãy chọn điều bạn đoán sẽ xảy ra.'],
+  rx_q: ['🤔 Predict first', '🤔 Đoán trước đã'],
+  rx_ok: ['✅ You predicted it.', '✅ Bạn đoán đúng.'],
+  rx_no: ['Not quite —', 'Chưa đúng —'],
+  rx_score: ['🎯 Predicted {a}/{n}', '🎯 Đoán đúng {a}/{n}'],
+  rx_watch: ['Watching… wait for the result.', 'Đang chạy… chờ kết quả.']
+})
+
+// Per-viz kit: bubbles anchored in the stage, one predict question at a time, a tiny score.
+function mkKit(el){
+  const K = { ok: 0, n: 0, pend: null, bt: 0 }
+  const q = function(s){ return el.querySelector(s) }
+  K.narrow = function(){ const w = el.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 900); return w < 560 }
+  K.closeBub = function(){ el.querySelectorAll('.rx-bub').forEach(function(b){ b.remove() }) }
+  K.bubble = function(anchor, html){
+    const st = q('.vz-stage')
+    if (!st || !anchor || !anchor.getBoundingClientRect) return
+    K.closeBub()
+    const b = document.createElement('div'); b.className = 'rx-bub'; b.innerHTML = html
+    b.style.left = '0px'; b.style.top = '0px'
+    st.appendChild(b)
+    const sr = st.getBoundingClientRect(), ar = anchor.getBoundingClientRect()
+    let left = ar.left - sr.left + st.scrollLeft, top = ar.bottom - sr.top + st.scrollTop + 6
+    left = Math.max(4, Math.min(left, st.clientWidth + st.scrollLeft - b.offsetWidth - 6))
+    if (top + b.offsetHeight > st.scrollHeight - 2) top = Math.max(2, ar.top - sr.top + st.scrollTop - b.offsetHeight - 6)
+    b.style.left = left + 'px'; b.style.top = top + 'px'
+    clearTimeout(K.bt); K.bt = setTimeout(K.closeBub, 5000)
   }
-  P.toggle = function(){ if (P.id) P.stop(); else P.start() }
-  P.setSpeed = function(s){
-    P.speed = s
-    el.querySelectorAll('[data-speed]').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-speed') === s) })
-    if (P.id) P.start()
+  K.intro = function(key){
+    const a = q('[data-def="' + key + '"]')
+    if (a) { vzFlash(a); K.bubble(a, t(key)) }
   }
-  return P
+  // replace innerHTML only when it changed, so a click in progress is never swallowed
+  K.put = function(sel, html){ const n = q(sel); if (n && n.__h !== html) { n.innerHTML = html; n.__h = html } }
+  K.next = function(html){ vzNext(el, '<span>' + (el.__vzAuto && el.__vzAuto.running() ? t('vz_demo') : html) + '</span>') }
+  K.score = function(){ K.put('.rx-score', K.n ? `<span class="vz-chip">${t('rx_score', { a: K.ok, n: K.n })}</span>` : '') }
+  // ask({q, opts:[[key,label]], right, why, go})
+  K.ask = function(a){
+    K.pend = a
+    const sl = q('.rx-slot')
+    if (!sl) return
+    sl.innerHTML = `<div class="rx-ask"><div class="rx-q">${t('rx_q')} · ${a.q}</div><div class="rx-opts">${
+      a.opts.map(function(o){ return `<button type="button" class="viz-btn" data-pick="${o[0]}">${o[1]}</button>` }).join('')}</div></div>`
+    if (sl.scrollIntoView) sl.scrollIntoView({ block: 'nearest' })
+  }
+  K.answer = function(k){
+    const a = K.pend; if (!a) return
+    K.pend = null
+    const good = k === a.right
+    K.n++; if (good) K.ok++
+    K.score()
+    const sl = q('.rx-slot')
+    if (sl) sl.innerHTML = `<div class="rx-verdict ${good ? 'ok' : 'no'}">${good ? t('rx_ok') : t('rx_no')} ${a.why}</div>`
+    a.go(good)
+  }
+  K.clear = function(){ const sl = q('.rx-slot'); if (sl) sl.innerHTML = '' }
+  K.banner = function(kind, html){ const sl = q('.rx-slot'); if (sl) sl.innerHTML += `<div class="rx-verdict ${kind}">${html}</div>` }
+  return K
 }
-function relShuffle(a){ for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const x = a[i]; a[i] = a[j]; a[j] = x } return a }
+// click + keyboard plumbing: bubbles on [data-def], predict picks, then the viz handler
+function wire(el, K, h){
+  el.onclick = function(e){
+    const tg = e.target
+    if (!tg || !tg.closest) return
+    const d = tg.closest('[data-def]')
+    if (d) { K.bubble(d, t(d.getAttribute('data-def'))); return }
+    K.closeBub()
+    const p = tg.closest('[data-pick]')
+    if (p) { K.answer(p.getAttribute('data-pick')); return }
+    h(tg)
+  }
+  el.onkeydown = function(e){
+    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.closest && e.target.closest('[data-def],[data-gap]') && !e.target.closest('button')) {
+      e.preventDefault(); el.onclick(e)
+    }
+  }
+}
 
 // =====================================================================
 // rel-breaker
 // =====================================================================
-vzI18n({
-  rb_title: 'Retry storm & circuit breaker — service A calls flaky service B',
-  rb_try: 'Keep the breaker OFF and jitter OFF, press <b>💥 B restart</b>, then Play and watch the chart.',
-  rb_expect: 'All requests that failed together retry together: waves 2, 6 and 14 ticks after the restart, each far above capacity, so many fail again and users see errors. Reset and repeat with jitter ON: the same retries spread out and almost all succeed. Then turn the breaker ON: it opens, B gets a rest, half-open trial calls close it again.',
-  rb_retries: 'Retries', rb_jitter: 'Jitter', rb_breaker: 'Breaker', rb_on: 'ON', rb_off: 'OFF',
-  rb_outage: '💥 B restart (all in-flight calls fail)', rb_fail: 'Random failure rate of B',
-  rb_closed: 'CLOSED', rb_open: 'OPEN', rb_half: 'HALF-OPEN', rb_now: 'current',
-  rb_e_trip: 'failures ≥ 50%', rb_e_wait: 'after {n} ticks', rb_e_bad: 'trials fail', rb_e_good: 'trials succeed',
-  rb_off_note: 'Breaker OFF — every call goes to B',
-  rb_win: 'Window (last {n} calls): {marks} → {r}% failed (evaluated from {min} calls)',
-  rb_win_open: 'Rejecting every call; half-open at tick {n}',
-  rb_win_half: 'Trial calls: {sent}/{n} sent {marks}',
-  rb_chart: 'Calls arriving at B per tick',
-  rb_lg_new: 'new requests', rb_lg_retry: 'retries', rb_lg_rej: 'rejected by the breaker (never reached B)', rb_lg_cap: 'capacity of B',
-  rb_s_sent: 'Sent to B', rb_s_ok: 'Succeeded', rb_s_fail: 'Failed', rb_s_retries: 'Retries scheduled', rb_s_rej: 'Rejected fast', rb_s_gave: 'Users saw an error', rb_s_amp: 'Load amplification',
-  rb_log_empty: 'No ticks yet — press Step or Play.',
-  rb_log: 'tick {now}: {n} calls reached B (✓{ok} ✗{fail}), ⛔{rej} rejected',
-  rb_c_start: 'Four clients each send one request to B per tick. B can serve {cap} calls per tick; anything above that fails as overloaded. A failed call is retried up to 3 times with exponential backoff (2, 4, 8 ticks); with jitter each wait is random between 1 and twice that.',
-  rb_c_tick: 'Tick {now}: B received <b>{n}</b> calls ({fresh} new + {retry} retries; capacity {cap}).',
-  rb_c_down: 'B is restarting: every call this tick fails, including {b} requests that were in flight — and every failure schedules a retry.',
-  rb_c_over: '{x} calls above capacity failed only because of the extra load the retries created.',
-  rb_c_rej: 'The breaker rejected {rej} calls instantly: no load on B, the caller answers with a fallback.',
-  rb_c_wave: 'Without jitter, requests that failed together retry together — a synchronized wave.',
-  rb_c_ok: 'B is coping.',
-  rb_n_open: 'Breaker → <b>OPEN</b> ({r}% of the window failed).',
-  rb_n_half: 'Wait time is over: breaker → <b>HALF-OPEN</b>, letting {n} trial calls through.',
-  rb_n_reopen: 'Trial calls failed ({r}%): breaker → <b>OPEN</b> again.',
-  rb_n_close: 'Trial calls succeeded: breaker → <b>CLOSED</b>, normal traffic resumes.',
-  rb_c_p: 'Random failure rate set to {p}%: each call that B does serve fails with this probability.',
-  rb_c_set: '{what} is now <b>{state}</b>.',
-  rb_c_outage: 'Restart injected: on the next tick B fails every call, including {b} requests already in flight. Press Step or Play.',
-  rb_c_reset: 'Reset: counters, pending retries and breaker state cleared; your settings are kept.'
-}, {
-  rb_title: 'Retry storm & circuit breaker — service A gọi service B chập chờn',
-  rb_try: 'Giữ breaker TẮT và jitter TẮT, bấm <b>💥 B restart</b>, rồi bấm Chạy và quan sát biểu đồ.',
-  rb_expect: 'Mọi request lỗi cùng lúc sẽ retry cùng lúc: các đợt sóng 2, 6 và 14 tick sau restart, mỗi đợt vượt xa capacity, nên nhiều request lại lỗi và người dùng thấy lỗi. Đặt lại và thử với jitter BẬT: cùng số retry đó được dàn ra và gần như đều thành công. Sau đó bật breaker: nó chuyển OPEN, B được nghỉ, các trial call ở half-open đóng nó lại.',
-  rb_retries: 'Retry', rb_jitter: 'Jitter', rb_breaker: 'Breaker', rb_on: 'BẬT', rb_off: 'TẮT',
-  rb_outage: '💥 B restart (mọi call đang chạy đều lỗi)', rb_fail: 'Tỉ lệ lỗi ngẫu nhiên của B',
-  rb_closed: 'CLOSED', rb_open: 'OPEN', rb_half: 'HALF-OPEN', rb_now: 'hiện tại',
-  rb_e_trip: 'lỗi ≥ 50%', rb_e_wait: 'sau {n} tick', rb_e_bad: 'trial lỗi', rb_e_good: 'trial thành công',
-  rb_off_note: 'Breaker TẮT — mọi call đều tới B',
-  rb_win: 'Cửa sổ ({n} call gần nhất): {marks} → {r}% lỗi (bắt đầu đánh giá từ {min} call)',
-  rb_win_open: 'Đang từ chối mọi call; chuyển half-open ở tick {n}',
-  rb_win_half: 'Trial call: đã gửi {sent}/{n} {marks}',
-  rb_chart: 'Số call tới B mỗi tick',
-  rb_lg_new: 'request mới', rb_lg_retry: 'retry', rb_lg_rej: 'bị breaker từ chối (không tới B)', rb_lg_cap: 'capacity của B',
-  rb_s_sent: 'Gửi tới B', rb_s_ok: 'Thành công', rb_s_fail: 'Lỗi', rb_s_retries: 'Retry đã lên lịch', rb_s_rej: 'Từ chối nhanh', rb_s_gave: 'Người dùng thấy lỗi', rb_s_amp: 'Hệ số khuếch đại tải',
-  rb_log_empty: 'Chưa có tick nào — bấm Bước hoặc Chạy.',
-  rb_log: 'tick {now}: {n} call tới B (✓{ok} ✗{fail}), ⛔{rej} bị từ chối',
-  rb_c_start: 'Bốn client, mỗi client gửi một request tới B mỗi tick. B xử lý được {cap} call mỗi tick; vượt quá thì lỗi vì quá tải. Call lỗi được retry tối đa 3 lần với exponential backoff (2, 4, 8 tick); có jitter thì mỗi lần chờ là ngẫu nhiên từ 1 tới gấp đôi số đó.',
-  rb_c_tick: 'Tick {now}: B nhận <b>{n}</b> call ({fresh} mới + {retry} retry; capacity {cap}).',
-  rb_c_down: 'B đang restart: mọi call trong tick này đều lỗi, kể cả {b} request đang chạy dở — và mỗi lỗi lại lên lịch một retry.',
-  rb_c_over: '{x} call vượt capacity bị lỗi chỉ vì tải thêm do chính các retry tạo ra.',
-  rb_c_rej: 'Breaker từ chối ngay {rej} call: không tạo tải lên B, phía gọi trả về fallback.',
-  rb_c_wave: 'Không có jitter, các request lỗi cùng lúc sẽ retry cùng lúc — một đợt sóng đồng bộ.',
-  rb_c_ok: 'B vẫn chịu được.',
-  rb_n_open: 'Breaker → <b>OPEN</b> ({r}% call trong cửa sổ bị lỗi).',
-  rb_n_half: 'Hết thời gian chờ: breaker → <b>HALF-OPEN</b>, cho {n} trial call đi qua.',
-  rb_n_reopen: 'Trial call lỗi ({r}%): breaker → <b>OPEN</b> lại.',
-  rb_n_close: 'Trial call thành công: breaker → <b>CLOSED</b>, traffic bình thường trở lại.',
-  rb_c_p: 'Tỉ lệ lỗi ngẫu nhiên đặt là {p}%: mỗi call mà B xử lý sẽ lỗi với xác suất này.',
-  rb_c_set: '{what} giờ là <b>{state}</b>.',
-  rb_c_outage: 'Đã gây restart: ở tick tiếp theo B làm lỗi mọi call, kể cả {b} request đang chạy dở. Bấm Bước hoặc Chạy.',
-  rb_c_reset: 'Đặt lại: xoá bộ đếm, retry đang chờ và trạng thái breaker; giữ nguyên cài đặt của bạn.'
+reg({
+  rb_goal: ['Watch service A call a failing service B. What keeps B alive?', 'Xem service A gọi service B đang lỗi. Điều gì giữ B sống sót?'],
+  rb_s1: ['Send requests', 'Gửi request'], rb_s2: ['Break B', 'Làm B hỏng'], rb_s3: ['Add jitter', 'Thêm jitter'],
+  rb_s4: ['Add the breaker', 'Thêm breaker'], rb_s5: ['Break B again', 'Làm B hỏng lần nữa'],
+  rb_a_send: ['Send requests', 'Gửi request'], rb_a_break: ['💥 Break it: B goes down', '💥 Phá thử: B sập'],
+  rb_a_jit: ['Add jitter and replay', 'Thêm jitter và chạy lại'], rb_a_brk: ['Add the circuit breaker', 'Thêm circuit breaker'],
+  rb_a_break2: ['💥 Break it: B goes down again', '💥 Phá thử: B lại sập'],
+  rb_n_send: ['click **Send requests**.', 'bấm **Gửi request**.'],
+  rb_n_break: ['click **💥 Break it**. B will be down for 3 ticks.', 'bấm **💥 Phá thử**. B sẽ sập trong 3 tick.'],
+  rb_n_jit: ['click **Add jitter and replay**. Same outage, new retry timing.', 'bấm **Thêm jitter và chạy lại**. Cùng sự cố, cách retry mới.'],
+  rb_n_brk: ['click **Add the circuit breaker**.', 'bấm **Thêm circuit breaker**.'],
+  rb_n_break2: ['click **💥 Break it** again, now with the breaker watching.', 'bấm lại **💥 Phá thử**, lần này có breaker canh.'],
+  rb_n_done: ['Done. Compare the three charts, tap any label, or press Reset.', 'Xong. So sánh ba biểu đồ, chạm vào nhãn bất kỳ, hoặc bấm Đặt lại.'],
+  rb_t_a: ['Service A', 'Service A'], rb_t_acall: ['caller', 'bên gọi'], rb_t_b: ['Service B', 'Service B'],
+  rb_healthy: ['● healthy', '● khỏe'], rb_down: ['● DOWN', '● SẬP'], rb_lane: ['requests →', 'request →'],
+  rb_p_nj: ['No jitter', 'Không jitter'], rb_p_j: ['With jitter', 'Có jitter'], rb_p_b: ['Jitter + breaker', 'Jitter + breaker'],
+  rb_lg_new: ['new request', 'request mới'], rb_lg_retry: ['retry', 'retry'], rb_lg_rej: ['blocked by breaker', 'bị breaker chặn'], rb_lg_cap: ['capacity of B', 'capacity của B'],
+  rb_down_lbl: ['B down', 'B sập'], rb_time: ['time →', 'thời gian →'], rb_lg_state: ['strip = breaker state', 'dải màu = trạng thái breaker'],
+  rb_peak: ['Peak calls on B', 'Tải đỉnh lên B'], rb_failed: ['failed at B', 'lỗi tại B'],
+  rb_light: ['circuit breaker', 'circuit breaker'], rb_closed: ['CLOSED', 'CLOSED'], rb_half: ['HALF-OPEN', 'HALF-OPEN'], rb_open: ['OPEN', 'OPEN'],
+  rb_c_start: ['A calls B to get its work done. Press the button and watch the calls travel.', 'A gọi B để làm việc của mình. Bấm nút và xem các lời gọi di chuyển.'],
+  rb_c_sent: ['Each **request** got ✓ back. B serves at most 10 per tick: its **capacity**.', 'Mỗi **request** nhận ✓. B xử lý tối đa 10 cái mỗi tick: đó là **capacity**.'],
+  rb_c_demo1: ['A is the caller. Each blue dot is one **request** to B.', 'A là bên gọi. Mỗi chấm xanh là một **request** tới B.'],
+  rb_c_demo2: ['B is healthy, so every request comes back with ✓.', 'B đang khỏe nên mọi request đều nhận ✓.'],
+  rb_c_demo3: ['Next you will make B fail and watch what A does.', 'Tiếp theo bạn làm B hỏng và xem A làm gì.'],
+  rb_c_run1: ['B is down → every failed call is **retried** after 2, 4, then 8 ticks.', 'B sập → mỗi call lỗi được **retry** sau 2, 4, rồi 8 tick.'],
+  rb_c_end1: ['Calls that failed together retried together: waves of up to {p} hit a B that serves {c}.', 'Call lỗi cùng lúc thì retry cùng lúc: các đợt tới {p} call đập vào B chỉ chịu {c}.'],
+  rb_c_run2: ['Same outage, but each retry now waits a random time: **jitter**.', 'Cùng sự cố, nhưng mỗi retry chờ một khoảng ngẫu nhiên: **jitter**.'],
+  rb_c_end2: ['Retries spread out → the highest retry wave shrank. B is still hammered while down.', 'Retry được dàn ra → đợt sóng retry thấp hơn. B vẫn bị dội khi đang sập.'],
+  rb_c_added: ['The **circuit breaker** sits between A and B like a fuse. CLOSED means calls pass.', '**Circuit breaker** đứng giữa A và B như cầu chì. CLOSED nghĩa là call đi qua.'],
+  rb_c_run3: ['Watch the lights: failures → **OPEN** (calls blocked) → **HALF-OPEN** (a few trial calls).', 'Nhìn đèn: lỗi → **OPEN** (chặn call) → **HALF-OPEN** (vài call thử).'],
+  rb_c_end3: ['Only {f} calls failed at B (without breaker: {g}). It closed again once B recovered.', 'Chỉ {f} call lỗi tại B (không breaker: {g}). Nó đóng lại khi B hồi phục.'],
+  rb_q1: ['{n} failed calls all retry on the same timer. What will B see?', '{n} call lỗi đều retry theo cùng một bộ hẹn giờ. B sẽ thấy gì?'],
+  rb_q1a: ['A smooth trickle', 'Dòng retry đều đặn'], rb_q1b: ['Big waves of retries', 'Các đợt retry lớn'], rb_q1c: ['No retries', 'Không có retry'],
+  rb_w1: ['Identical timers fire together, so retries land as waves above capacity.', 'Hẹn giờ giống nhau nổ cùng lúc, nên retry dồn thành sóng vượt capacity.'],
+  rb_q2: ['B goes down again. What will the breaker do?', 'B lại sập. Breaker sẽ làm gì?'],
+  rb_q2a: ['Pass every call', 'Cho mọi call đi qua'], rb_q2b: ['Open and block calls', 'Mở và chặn call'], rb_q2c: ['Retry harder', 'Retry mạnh hơn'],
+  rb_w2: ['It opens: blocking calls gives B a rest, then trial calls check recovery.', 'Nó mở: chặn call cho B nghỉ, rồi call thử kiểm tra hồi phục.'],
+  rb_o3: ['✅ B was shielded and recovered by itself. Concept: circuit breaker.', '✅ B được che chắn và tự hồi phục. Khái niệm: circuit breaker.'],
+  rb_d_a: ['**Service A**: the caller. It retries calls that fail.', '**Service A**: bên gọi. Nó retry các call lỗi.'],
+  rb_d_b: ['**Service B**: the dependency. It serves 10 calls per tick.', '**Service B**: dependency. Xử lý 10 call mỗi tick.'],
+  rb_d_req: ['**Request**: one call from A to B. ✓ worked, ✗ failed.', '**Request**: một lời gọi A → B. ✓ được, ✗ lỗi.'],
+  rb_d_retry: ['**Retry**: A repeats a failed call after a growing wait.', '**Retry**: A gọi lại call lỗi sau khoảng chờ tăng dần.'],
+  rb_d_cap: ['**Capacity**: calls B can serve per tick. Above it, calls fail.', '**Capacity**: số call B chịu được mỗi tick. Vượt là lỗi.'],
+  rb_d_jitter: ['**Jitter**: a random wait so clients do not retry together.', '**Jitter**: chờ ngẫu nhiên để client không retry cùng lúc.'],
+  rb_d_cb: ['**Circuit breaker**: a fuse that stops calls to a failing service.', '**Circuit breaker**: cầu chì chặn call tới service đang lỗi.'],
+  rb_d_closed: ['**CLOSED**: normal. Calls pass and failures are counted.', '**CLOSED**: bình thường. Call đi qua, lỗi được đếm.'],
+  rb_d_open: ['**OPEN**: too many failures. Calls are rejected instantly.', '**OPEN**: lỗi quá nhiều. Call bị từ chối ngay.'],
+  rb_d_half: ['**HALF-OPEN**: three trial calls test whether B recovered.', '**HALF-OPEN**: ba call thử xem B đã hồi phục chưa.']
 })
 
 VIZ['rel-breaker'] = function(el){
-  const CLIENTS = 4, BURST = 24, CAP = 10, MAX_ATT = 4, WIN = 10, MIN_CALLS = 5, THRESH = 50, OPEN_TICKS = 6, TRIALS = 3, HIST = 40
-  const uid = 'rb' + Math.random().toString(36).slice(2, 8)
-  let S = null
-  function fresh(){
-    const keep = S || { p: 10, retries: true, jitter: false, breaker: false }
-    S = { now: 0, p: keep.p, retries: keep.retries, jitter: keep.jitter, breaker: keep.breaker,
-      outage: 0, burst: 0, cb: 'CLOSED', win: [], openUntil: 0, trials: [], trialsSent: 0, pending: [], hist: [], log: [],
-      st: { sent: 0, ok: 0, fail: 0, retries: 0, rejected: 0, gaveUp: 0 } }
-  }
-  const rate = a => a.length ? Math.round(100 * a.filter(Boolean).length / a.length) : 0
-  const marks = a => a.map(f => f ? '✗' : '✓').join('')
+  const TICKS = 20, DOWN = 3, FRESH = 4, BURST = 24, CAP = 10, MAXA = 4, WIN = 10, MINC = 5, THR = 50, OPENT = 2, TRIALS = 3
+  const K = mkKit(el)
 
-  function record(failed, notes, now){
-    if (S.cb === 'CLOSED') {
-      S.win.push(failed); if (S.win.length > WIN) S.win.shift()
-      const r = rate(S.win)
-      if (S.win.length >= MIN_CALLS && r >= THRESH) { S.cb = 'OPEN'; S.openUntil = now + OPEN_TICKS; S.win = []; notes.push(t('rb_n_open', { r: r })) }
-    } else if (S.cb === 'HALF_OPEN') {
-      S.trials.push(failed)
-      if (S.trials.length >= TRIALS) {
-        const r = rate(S.trials)
-        if (r >= THRESH) { S.cb = 'OPEN'; S.openUntil = now + OPEN_TICKS; notes.push(t('rb_n_reopen', { r: r })) }
-        else { S.cb = 'CLOSED'; S.win = []; notes.push(t('rb_n_close')) }
-      }
-    }
-  }
-
-  function tick(){
-    const now = ++S.now, notes = [], atts = []
-    for (let c = 0; c < CLIENTS + S.burst; c++) atts.push({ c: c, a: 1 })
-    const burst = S.burst; S.burst = 0
-    S.pending = S.pending.filter(function(r){ if (r.due <= now) { atts.push(r); return false } return true })
-    relShuffle(atts)
-    let served = 0, nNew = 0, nRetry = 0, ok = 0, fail = 0, rej = 0
-    atts.forEach(function(at){
-      if (S.breaker) {
-        if (S.cb === 'OPEN' && now >= S.openUntil) { S.cb = 'HALF_OPEN'; S.trials = []; S.trialsSent = 0; notes.push(t('rb_n_half', { n: TRIALS })) }
-        if (S.cb === 'OPEN' || (S.cb === 'HALF_OPEN' && S.trialsSent >= TRIALS)) { rej++; S.st.rejected++; S.st.gaveUp++; return }
-        if (S.cb === 'HALF_OPEN') S.trialsSent++
-      }
-      served++; if (at.a === 1) nNew++; else nRetry++
-      S.st.sent++
-      let failed = false, overload = false
-      if (S.outage > 0) failed = true
-      else if (served > CAP) { failed = true; overload = true }
-      else if (Math.random() * 100 < S.p) failed = true
-      at.overload = overload
-      if (failed) { fail++; S.st.fail++ } else { ok++; S.st.ok++ }
-      if (S.breaker) record(failed, notes, now)
-      if (failed) {
-        if (S.retries && at.a < MAX_ATT) {
+  // deterministic model: 20 ticks, B down for the first 3
+  function sim(jitter, breaker){
+    let seed = 11
+    const rnd = function(){ seed = seed * 16807 % 2147483647; return seed / 2147483647 }
+    let pend = [], cb = 'C', win = [], trials = [], tsent = 0, openUntil = 0, failed = 0, peak = 0, wave = 0
+    const rows = []
+    const rate = function(a){ return a.length ? 100 * a.filter(Boolean).length / a.length : 0 }
+    for (let now = 1; now <= TICKS; now++) {
+      const down = now <= DOWN
+      const atts = []
+      const nf = FRESH + (now === 1 ? BURST : 0)
+      for (let c = 0; c < nf; c++) atts.push({ a: 1 })
+      pend = pend.filter(function(r){ if (r.due <= now) { atts.push(r); return false } return true })
+      for (let i = atts.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const x = atts[i]; atts[i] = atts[j]; atts[j] = x }
+      let served = 0, nNew = 0, nRet = 0, ok = 0, fail = 0, rej = 0
+      atts.forEach(function(at){
+        if (breaker) {
+          if (cb === 'O' && now >= openUntil) { cb = 'H'; trials = []; tsent = 0 }
+          if (cb === 'O' || (cb === 'H' && tsent >= TRIALS)) { rej++; return }
+          if (cb === 'H') tsent++
+        }
+        served++; if (at.a === 1) nNew++; else nRet++
+        const f = down || served > CAP
+        if (f) { fail++; failed++ } else ok++
+        if (breaker) {
+          if (cb === 'C') {
+            win.push(f); if (win.length > WIN) win.shift()
+            if (win.length >= MINC && rate(win) >= THR) { cb = 'O'; openUntil = now + OPENT; win = [] }
+          } else if (cb === 'H') {
+            trials.push(f)
+            if (trials.length >= TRIALS) { if (rate(trials) >= THR) { cb = 'O'; openUntil = now + OPENT } else { cb = 'C'; win = [] } }
+          }
+        }
+        if (f && at.a < MAXA) {
           const base = 2 << (at.a - 1)
-          const d = S.jitter ? 1 + Math.floor(Math.random() * 2 * base) : base
-          S.pending.push({ c: at.c, a: at.a + 1, due: now + d }); S.st.retries++
-        } else S.st.gaveUp++
-      }
-    })
-    const wasDown = S.outage > 0
-    if (S.outage > 0) S.outage--
-    S.hist.push({ now: now, fresh: nNew, retry: nRetry, rej: rej }); if (S.hist.length > HIST) S.hist.shift()
-    S.log.unshift(t('rb_log', { now: now, n: served, ok: ok, fail: fail, rej: rej })); S.log = S.log.slice(0, 7)
-    const cap = [t('rb_c_tick', { now: now, n: served, fresh: nNew, retry: nRetry, cap: CAP })]
-    if (wasDown) cap.push(t('rb_c_down', { b: burst }))
-    else if (served > CAP) cap.push(t('rb_c_over', { x: served - CAP }))
-    if (rej) cap.push(t('rb_c_rej', { rej: rej }))
-    if (!S.jitter && S.retries && nRetry >= 2 * CLIENTS) cap.push(t('rb_c_wave'))
-    if (!wasDown && served <= CAP && !rej) cap.push(t('rb_c_ok'))
-    render(cap.concat(notes).join(' '))
-    return true
-  }
-
-  function machineSVG(){
-    const st = S.cb
-    const box = function(x, key, label){
-      const cur = S.breaker && st === key
-      return `<rect x="${x}" y="48" width="100" height="40" rx="8" fill="var(${cur ? '--accent-bg' : '--bg2'})" stroke="var(${cur ? '--accent' : '--border2'})" stroke-width="${cur ? 3 : 1.2}"/>` +
-        `<text x="${x + 50}" y="73" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text)">${cur ? '● ' : ''}${label}</text>` +
-        (cur ? `<text x="${x + 50}" y="104" text-anchor="middle" font-size="10" fill="var(--accent)">▲ ${t('rb_now')}</text>` : '')
+          pend.push({ a: at.a + 1, due: now + (jitter ? 1 + Math.floor(rnd() * 2 * base) : base) })
+        }
+      })
+      if (now > 1) { peak = Math.max(peak, served); wave = Math.max(wave, nRet) }
+      rows.push({ fresh: nNew, retry: nRet, rej: rej, ok: ok, fail: fail, cb: cb })
     }
-    const m = `url(#${uid}-arr)`
-    let info = ''
-    if (!S.breaker) info = t('rb_off_note')
-    else if (st === 'CLOSED') info = t('rb_win', { n: WIN, marks: marks(S.win) || '—', r: rate(S.win), min: MIN_CALLS })
-    else if (st === 'OPEN') info = t('rb_win_open', { n: S.openUntil })
-    else info = t('rb_win_half', { sent: S.trialsSent, n: TRIALS, marks: marks(S.trials) })
-    return `<svg viewBox="0 0 520 140" width="100%" style="max-width:620px;display:block;margin:0 auto${S.breaker ? '' : ';opacity:.55'}" role="img" aria-label="${vzEsc(info)}">
-      <defs><marker id="${uid}-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
-      <line x1="110" y1="68" x2="208" y2="68" stroke="var(--muted)" stroke-width="1.4" marker-end="${m}"/>
-      <text x="160" y="62" text-anchor="middle" font-size="10" fill="var(--muted)">${t('rb_e_trip')}</text>
-      <line x1="310" y1="60" x2="408" y2="60" stroke="var(--muted)" stroke-width="1.4" marker-end="${m}"/>
-      <text x="360" y="54" text-anchor="middle" font-size="10" fill="var(--muted)">${t('rb_e_wait', { n: OPEN_TICKS })}</text>
-      <line x1="410" y1="80" x2="312" y2="80" stroke="var(--muted)" stroke-width="1.4" marker-end="${m}"/>
-      <text x="360" y="95" text-anchor="middle" font-size="10" fill="var(--muted)">${t('rb_e_bad')}</text>
-      <path d="M460,48 C460,6 60,6 60,46" fill="none" stroke="var(--muted)" stroke-width="1.4" marker-end="${m}"/>
-      <text x="260" y="22" text-anchor="middle" font-size="10" fill="var(--muted)">${t('rb_e_good')}</text>
-      ${box(10, 'CLOSED', t('rb_closed'))}${box(210, 'OPEN', t('rb_open'))}${box(410, 'HALF_OPEN', t('rb_half'))}
-      <text x="260" y="132" text-anchor="middle" font-size="11" fill="var(--text)">${vzEsc(info)}</text>
-    </svg>`
+    return { rows: rows, peak: peak, failed: failed, wave: wave }
   }
+  const RUNS = { nj: sim(false, false), j: sim(true, false), b: sim(true, true) }
+  const MAXY = Math.max.apply(null, [CAP * 2].concat([].concat(RUNS.nj.rows, RUNS.j.rows, RUNS.b.rows).map(function(r){ return r.fresh + r.retry + r.rej })))
+  const PD = { nj: ['rb_p_nj', 'rb_d_retry'], j: ['rb_p_j', 'rb_d_jitter'], b: ['rb_p_b', 'rb_d_cb'] }
+  const STRIP = [0, 1, 1, 2, 2, 3, 4, 4, 5]
+  // ph: 0 start, 1 sent, 2 playing nj, 3 nj done, 4 playing j, 5 j done, 6 breaker added, 7 playing b, 8 done
+  const ACT = { 0: ['send', 'rb_a_send', 'rb_n_send'], 1: ['break', 'rb_a_break', 'rb_n_break'], 3: ['jit', 'rb_a_jit', 'rb_n_jit'],
+    5: ['brk', 'rb_a_brk', 'rb_n_brk'], 6: ['break2', 'rb_a_break2', 'rb_n_break2'] }
+  let ph = 0, timer = null, gen = 0
+  const shown = { nj: 0, j: 0, b: 0 }
 
-  function chartSVG(){
-    const L = 32, R = 512, TOP = 8, BOT = 112, bw = (R - L) / HIST
-    let maxY = CAP * 2
-    S.hist.forEach(function(h){ maxY = Math.max(maxY, h.fresh + h.retry + h.rej) })
-    const y = v => BOT - (BOT - TOP) * v / maxY
-    let bars = ''
-    S.hist.forEach(function(h, i){
-      const x = L + i * bw + 1, w = Math.max(1, bw - 2)
-      const yNew = y(h.fresh), yRet = y(h.fresh + h.retry), yRej = y(h.fresh + h.retry + h.rej)
-      bars += `<g><title>tick ${h.now}: ${h.fresh} + ${h.retry} → B, ⛔${h.rej}</title>` +
-        `<rect x="${x}" y="${yNew}" width="${w}" height="${BOT - yNew}" fill="var(--blue)"/>` +
-        `<rect x="${x}" y="${yRet}" width="${w}" height="${yNew - yRet}" fill="var(--amber)"/>` +
-        (h.rej ? `<rect x="${x}" y="${yRej}" width="${w}" height="${yRet - yRej}" fill="none" stroke="var(--muted)" stroke-dasharray="2 2"/>` : '') + `</g>`
-    })
-    return `<svg viewBox="0 0 520 124" width="100%" style="display:block" role="img" aria-label="${t('rb_chart')}">
-      <line x1="${L}" y1="${BOT}" x2="${R}" y2="${BOT}" stroke="var(--border2)"/>
-      <text x="${L - 4}" y="${BOT}" text-anchor="end" font-size="10" fill="var(--muted)">0</text>
-      <text x="${L - 4}" y="${TOP + 8}" text-anchor="end" font-size="10" fill="var(--muted)">${maxY}</text>
-      ${bars}
+  const body = KCSS + `<style>
+.rb-row{display:flex;align-items:center;gap:8px}
+.rb-node{flex:0 0 78px;text-align:center;padding:12px 4px;border-radius:14px;border:2px solid var(--border2);background:var(--bg2);cursor:help;transition:all .3s;box-shadow:0 2px 6px rgba(0,0,0,.08)}
+.rb-nt{font-weight:800;font-size:13px}.rb-ns{font-size:11px;color:var(--muted);margin-top:2px;font-weight:700}
+.rb-node.dn{border-color:var(--red);background:var(--red-bg)}.rb-ns.dn{color:var(--red)}.rb-ns.up{color:var(--green)}
+.rb-lw{flex:1;min-width:0}
+.rb-lane{position:relative;height:74px;margin-top:6px;border-top:2px solid var(--border2);border-bottom:2px solid var(--border2);background:var(--bg3);border-radius:6px;cursor:help}
+.rb-lbl{position:absolute;left:8px;top:-10px;font-size:11px;font-weight:700;background:var(--bg);padding:0 6px;color:var(--muted);border-radius:4px}
+.rb-tok{position:absolute;left:0;width:17px;height:17px;border-radius:50%;background:var(--blue);color:#fff;font-size:11px;font-weight:800;line-height:17px;text-align:center;transition:left .5s linear,opacity .4s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.rb-tok.retry{background:var(--amber)}.rb-tok.ok{background:var(--green)}.rb-tok.fail{background:var(--red)}.rb-tok.rej{background:var(--muted)}
+.rb-light{display:flex;flex-wrap:wrap;gap:4px;align-items:center;justify-content:center;margin-top:8px;padding:6px;border-radius:10px;background:var(--bg3)}
+.rb-light[hidden],.rb-legend[hidden]{display:none}
+.rb-lamp{display:inline-flex;align-items:center;gap:5px;min-height:28px;font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;border:2px solid transparent;opacity:.4;cursor:help;transition:all .3s}
+.rb-lamp i{width:13px;height:13px;border-radius:50%;display:inline-block}
+.rb-lamp.g i{background:var(--green)}.rb-lamp.a i{background:var(--amber)}.rb-lamp.r i{background:var(--red)}
+.rb-lamp.on{opacity:1;border-color:var(--text);background:var(--bg);box-shadow:0 0 0 3px var(--accent-lt)}
+.rb-legend{font-size:12px;margin:.8rem 0 .2rem;display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px}
+.rb-legend span[data-def]{cursor:help}
+.rb-sw{display:inline-block;width:12px;height:10px;margin-right:4px}
+.rb-panels{display:flex;flex-wrap:wrap;gap:10px;margin-top:.4rem}
+.rb-panel{flex:1 1 220px;min-width:0;max-width:420px;border:1px solid var(--border);border-radius:var(--radius);padding:.4rem .55rem;background:var(--bg2)}
+.rb-stat{font-size:12px;line-height:1.5;margin-top:2px}.rb-stat b.bad{color:var(--red)}.rb-stat b.good{color:var(--green)}
+</style>
+<div class="rb-row">
+  <div class="rb-node" role="button" tabindex="0" data-def="rb_d_a"><div class="rb-nt">${t('rb_t_a')}</div><div class="rb-ns">${t('rb_t_acall')}</div></div>
+  <div class="rb-lw"><div class="rb-lane" data-def="rb_d_req"><span class="rb-lbl">${t('rb_lane')}</span></div></div>
+  <div class="rb-node rb-b" role="button" tabindex="0" data-def="rb_d_b"><div class="rb-nt">${t('rb_t_b')}</div><div class="rb-ns up rb-bl">${t('rb_healthy')}</div></div>
+</div>
+<div class="rb-light" hidden>${chipH('rb_d_cb', t('rb_light'))}
+  <span class="rb-lamp g on" data-lamp="C" data-def="rb_d_closed"><i></i>${t('rb_closed')}</span>
+  <span class="rb-lamp a" data-lamp="H" data-def="rb_d_half"><i></i>${t('rb_half')}</span>
+  <span class="rb-lamp r" data-lamp="O" data-def="rb_d_open"><i></i>${t('rb_open')}</span></div>
+<div class="rb-legend" hidden><span data-def="rb_d_req"><span class="rb-sw" style="background:var(--blue)"></span>${t('rb_lg_new')}</span>
+  <span data-def="rb_d_retry"><span class="rb-sw" style="background:var(--amber)"></span>${t('rb_lg_retry')}</span>
+  <span class="rb-lg-rej"></span>
+  <span data-def="rb_d_cap"><span class="rb-sw" style="border-top:2px dashed var(--red);height:0;vertical-align:middle"></span>${t('rb_lg_cap')} = ${CAP}</span></div>
+<div class="rb-panels"></div>` + footH()
+  el.innerHTML = vzShell(`<span class="rx-goal">${t('rb_goal')}</span>`, body)
+  const q = function(s){ return el.querySelector(s) }
+
+  function chartSVG(key){
+    const rows = RUNS[key].rows, n = shown[key], withBand = key === 'b'
+    const L = 22, R = 296, T = 8, B = 104, bw = (R - L) / TICKS
+    const y = function(v){ return B - (B - T) * v / MAXY }
+    let g = `<rect x="${L}" y="${T}" width="${bw * DOWN}" height="${B - T}" fill="var(--red-bg)"/><text x="${L + bw * DOWN + 3}" y="${T + 9}" font-size="9" font-weight="700" fill="var(--red)">◂ ${t('rb_down_lbl')}</text>`
+    for (let i = 0; i < n; i++) {
+      const r = rows[i], x = L + i * bw + 1, w = Math.max(1, bw - 2)
+      const yN = y(r.fresh), yR = y(r.fresh + r.retry), yJ = y(r.fresh + r.retry + r.rej)
+      g += `<rect x="${x}" y="${yN}" width="${w}" height="${B - yN}" fill="var(--blue)"/><rect x="${x}" y="${yR}" width="${w}" height="${yN - yR}" fill="var(--amber)"/>`
+      if (r.rej) g += `<rect x="${x}" y="${yJ}" width="${w}" height="${yR - yJ}" fill="none" stroke="var(--muted)" stroke-dasharray="2 2"/>`
+      if (withBand) g += `<rect x="${x}" y="${B + 4}" width="${w}" height="9" rx="2" fill="var(${r.cb === 'C' ? '--green' : r.cb === 'H' ? '--amber' : '--red'})"/>` +
+        `<text x="${x + w / 2}" y="${B + 22}" text-anchor="middle" font-size="9" fill="var(--text)">${r.cb}</text>`
+    }
+    return `<svg viewBox="0 0 300 ${withBand ? 140 : 118}" width="100%" role="img" aria-label="${vzEsc(t(PD[key][0]))}" style="display:block">
+      <line x1="${L}" y1="${B}" x2="${R}" y2="${B}" stroke="var(--border2)"/>
+      <text x="${L - 4}" y="${B}" text-anchor="end" font-size="10" fill="var(--muted)">0</text>
+      <text x="${L - 4}" y="${y(CAP) + 3}" text-anchor="end" font-size="10" fill="var(--red)">${CAP}</text>${g}
       <line x1="${L}" y1="${y(CAP)}" x2="${R}" y2="${y(CAP)}" stroke="var(--red)" stroke-dasharray="5 3" stroke-width="1.5"/>
-      <text x="${R}" y="${y(CAP) - 3}" text-anchor="end" font-size="10" fill="var(--red)">${t('rb_lg_cap')} = ${CAP}</text>
-    </svg>`
+      <text x="${R}" y="${withBand ? 138 : 117}" text-anchor="end" font-size="10" fill="var(--muted)">${t('rb_time')}</text></svg>`
+  }
+  function addPanel(key){
+    const pn = q('.rb-panels')
+    const d = document.createElement('div'); d.className = 'rb-panel'; d.setAttribute('data-panel', key)
+    d.innerHTML = `<div>${chipH(PD[key][1], t(PD[key][0]))}</div><div class="rb-pb"></div>`
+    pn.appendChild(d)
+    drawPanel(key)
+  }
+  function drawPanel(key){
+    const d = q(`[data-panel="${key}"] .rb-pb`); if (!d) return
+    const rows = RUNS[key].rows.slice(0, shown[key])
+    let peak = 0, fl = 0
+    rows.forEach(function(r, i){ if (i > 0) peak = Math.max(peak, r.fresh + r.retry); fl += r.fail })
+    d.innerHTML = chartSVG(key) +
+      `<div class="rb-stat">${t('rb_peak')}: <b class="${peak > CAP ? 'bad' : 'good'}">${peak || '…'}</b> · ${t('rb_failed')}: <b class="${fl > 30 ? 'bad' : 'good'}">${fl}</b></div>`
   }
 
-  function sw(style, label){ return `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px"><span style="display:inline-block;width:12px;height:10px;${style}"></span>${label}</span>` }
-
-  function render(caption){
-    const q = s => el.querySelector(s)
-    q('.rb-tools').innerHTML =
-      relBtn('retries', undefined, `${t('rb_retries')}: ${S.retries ? t('rb_on') : t('rb_off')}`, S.retries) +
-      relBtn('jitter', undefined, `${t('rb_jitter')}: ${S.jitter ? t('rb_on') : t('rb_off')}`, S.jitter) +
-      relBtn('breaker', undefined, `${t('rb_breaker')}: ${S.breaker ? t('rb_on') : t('rb_off')}`, S.breaker) +
-      relBtn('outage', undefined, t('rb_outage'), false, 'bad')
-    q('.rb-machine').innerHTML = machineSVG()
-    q('.rb-chart').innerHTML = chartSVG()
-    const users = S.now * CLIENTS
-    const chip = (k, v) => `<span class="vz-chip">${t(k)}: ${v}</span>`
-    q('.rb-stats').innerHTML = chip('rb_s_sent', S.st.sent) + chip('rb_s_ok', S.st.ok) + chip('rb_s_fail', S.st.fail) +
-      chip('rb_s_retries', S.st.retries) + chip('rb_s_rej', S.st.rejected) + chip('rb_s_gave', S.st.gaveUp) +
-      chip('rb_s_amp', users ? (S.st.sent / users).toFixed(2) + '×' : '—')
-    q('.rb-log').innerHTML = S.log.length ? S.log.map(l => `<div>${l}</div>`).join('') : t('rb_log_empty')
-    q('.rb-pval').textContent = S.p + '%'
-    vzCaption(el, caption)
+  function spawn(kind, res, row, delay){
+    const g = gen
+    setTimeout(function(){
+      const lane = q('.rb-lane'); if (!lane || !lane.isConnected || g !== gen) return
+      const d = document.createElement('span'); d.className = 'rb-tok' + (kind === 'retry' ? ' retry' : '')
+      d.style.top = (7 + (row % 3) * 21) + 'px'
+      lane.appendChild(d); void d.offsetWidth
+      d.style.left = res === 'rej' ? 'calc(50% - 9px)' : 'calc(100% - 19px)'
+      setTimeout(function(){ d.textContent = res === 'ok' ? '✓' : res === 'fail' ? '✗' : '⛔'; d.classList.add(res) }, 520)
+      setTimeout(function(){ d.style.opacity = '0' }, 1100)
+      setTimeout(function(){ d.remove() }, 1600)
+    }, delay)
+  }
+  function spawnRow(r){
+    const f = Math.max(1, Math.ceil((r.fresh + r.retry + r.rej) / 6))
+    const list = []
+    for (let i = 0; i < Math.ceil(r.fresh / f); i++) list.push('new')
+    for (let i = 0; i < Math.ceil(r.retry / f); i++) list.push('retry')
+    let ok = Math.ceil(r.ok / f)
+    list.forEach(function(kind, i){ spawn(kind, ok-- > 0 ? 'ok' : 'fail', i, i * 40) })
+    for (let i = 0; i < Math.min(3, Math.ceil(r.rej / f)); i++) spawn('new', 'rej', list.length + i, i * 40)
+  }
+  function setB(down){
+    const b = q('.rb-b'), s = q('.rb-bl')
+    if (b) b.classList.toggle('dn', down)
+    if (s) { s.className = 'rb-ns rb-bl ' + (down ? 'dn' : 'up'); s.textContent = t(down ? 'rb_down' : 'rb_healthy') }
+  }
+  function setLamp(cb){
+    el.querySelectorAll('[data-lamp]').forEach(function(l){ l.classList.toggle('on', l.getAttribute('data-lamp') === cb) })
+  }
+  function stopPlay(){ if (timer) { clearInterval(timer); timer = null } }
+  function play(key, done){
+    stopPlay(); shown[key] = 0
+    let i = 0
+    timer = vzTick(el, function(){
+      if (i >= TICKS) { stopPlay(); setB(false); done(); return }
+      const r = RUNS[key].rows[i]
+      setB(i < DOWN)
+      if (key === 'b') setLamp(r.cb)
+      spawnRow(r)
+      i++; shown[key] = i; drawPanel(key)
+    }, 300)
   }
 
-  const body = `
-    <div class="rb-tools" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:.5rem"></div>
-    <label style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;margin-bottom:.5rem">${t('rb_fail')}
-      <input type="range" min="0" max="60" step="5" value="10" data-act="p" style="flex:1 1 140px;max-width:260px" aria-label="${t('rb_fail')}">
-      <strong class="rb-pval">10%</strong></label>
-    <div class="rb-machine"></div>
-    <div style="font-size:12px;font-weight:700;color:var(--muted);margin:.6rem 0 .2rem">${t('rb_chart')}</div>
-    <div class="rb-chart"></div>
-    <div style="font-size:12px;margin:.25rem 0 .5rem">${sw('background:var(--blue)', t('rb_lg_new'))}${sw('background:var(--amber)', t('rb_lg_retry'))}${sw('border:1px dashed var(--muted)', t('rb_lg_rej'))}${sw('border-top:2px dashed var(--red)', t('rb_lg_cap'))}</div>
-    <div class="rb-stats" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:.5rem"></div>
-    <div class="rb-log" style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.5;color:var(--muted)"></div>
-    ${vzControls({ play: true, step: true, speed: true })}`
-  el.innerHTML = vzShell(t('rb_title'), body, t('rb_try'), t('rb_expect'))
-  fresh()
-  const P = relPlayer(el, tick, 700)
+  function refresh(){
+    vzSteps(el, ['rb_s1', 'rb_s2', 'rb_s3', 'rb_s4', 'rb_s5'].map(function(k){ return t(k) }), STRIP[ph])
+    const a = ACT[ph]
+    K.put('.rx-acts', a && !K.pend ? `<button type="button" class="viz-btn" data-act="${a[0]}">${t(a[1])}</button>` : '')
+    K.next(K.pend ? t('rx_pick') : a ? t(a[2]) : ph === 8 ? t('rb_n_done') : t('rx_watch'))
+    vzPrimary(el, '[data-act]')
+    K.score()
+  }
+  function reset(){
+    stopPlay(); gen++; K.pend = null; K.closeBub(); ph = 0; shown.nj = shown.j = shown.b = 0
+    q('.rb-panels').innerHTML = ''; q('.rb-light').hidden = true; q('.rb-legend').hidden = true; q('.rb-lg-rej').innerHTML = ''
+    setB(false); setLamp('C'); K.clear()
+    vzCaption(el, t('rb_c_start')); refresh()
+  }
+  function sendTok(){ for (let i = 0; i < 4; i++) spawn('new', 'ok', i, i * 130) }
 
-  el.onclick = function(e){
-    const b = e.target.closest('button'); if (!b) return
-    const vz = b.getAttribute('data-vz'), sp = b.getAttribute('data-speed'), act = b.getAttribute('data-act')
-    if (vz === 'play') return P.toggle()
-    if (vz === 'step') { P.stop(); return tick() }
-    if (vz === 'reset') { P.stop(); fresh(); return render(t('rb_c_reset') + ' ' + t('rb_c_start', { cap: CAP })) }
-    if (sp) return P.setSpeed(sp)
-    if (act === 'retries' || act === 'jitter' || act === 'breaker') {
-      S[act] = !S[act]
-      if (act === 'breaker') { S.cb = 'CLOSED'; S.win = []; S.trials = []; S.trialsSent = 0 }
-      return render(t('rb_c_set', { what: t('rb_' + act), state: S[act] ? t('rb_on') : t('rb_off') }))
+  function showScroll(key){ const p = q(`[data-panel="${key}"]`); if (p && p.scrollIntoView) p.scrollIntoView({ block: 'nearest' }) }
+  const act = {
+    send: function(){ sendTok(); ph = 1; q('.rb-legend').hidden = false; vzCaption(el, t('rb_c_sent')); refresh(); K.intro('rb_d_req') },
+    break: function(){
+      K.clear(); addPanel('nj')
+      K.ask({ q: t('rb_q1', { n: BURST + FRESH }), right: 'b', why: t('rb_w1'),
+        opts: [['a', t('rb_q1a')], ['b', t('rb_q1b')], ['c', t('rb_q1c')]],
+        go: function(){ ph = 2; refresh(); vzCaption(el, t('rb_c_run1'))
+          play('nj', function(){ ph = 3; refresh(); vzCaption(el, t('rb_c_end1', { p: RUNS.nj.peak, c: CAP })) }) } })
+      refresh()
+    },
+    jit: function(){
+      K.clear(); addPanel('j'); ph = 4; refresh(); vzCaption(el, t('rb_c_run2')); K.intro('rb_d_jitter')
+      play('j', function(){ ph = 5; refresh(); vzCaption(el, t('rb_c_end2')) })
+    },
+    brk: function(){
+      K.clear(); q('.rb-light').hidden = false
+      q('.rb-lg-rej').innerHTML = `<span class="rb-sw" style="border:1.5px dashed var(--muted)"></span>${t('rb_lg_rej')} · ${t('rb_lg_state')}`
+      addPanel('b'); ph = 6; vzCaption(el, t('rb_c_added')); refresh(); K.intro('rb_d_cb')
+    },
+    break2: function(){
+      K.clear()
+      K.ask({ q: t('rb_q2'), right: 'b', why: t('rb_w2'),
+        opts: [['b', t('rb_q2b')], ['a', t('rb_q2a')], ['c', t('rb_q2c')]],
+        go: function(){ ph = 7; refresh(); vzCaption(el, t('rb_c_run3')); showScroll('b')
+          play('b', function(){ ph = 8; refresh(); vzCaption(el, t('rb_c_end3', { f: RUNS.b.failed, g: RUNS.j.failed })); K.banner('ok', t('rb_o3')) }) } })
+      refresh()
     }
-    if (act === 'outage') { S.outage = 1; S.burst = BURST; return render(t('rb_c_outage', { b: BURST })) }
   }
-  el.oninput = function(e){
-    if (!e.target || e.target.getAttribute('data-act') !== 'p') return
-    S.p = Number(e.target.value) || 0
-    render(t('rb_c_p', { p: S.p }))
-  }
-  render(t('rb_c_start', { cap: CAP }))
+  wire(el, K, function(tg){
+    const b = tg.closest('button'); if (!b) return
+    if (b.getAttribute('data-vz') === 'reset') return reset()
+    const a = b.getAttribute('data-act')
+    if (a && act[a] && !K.pend && ACT[ph] && ACT[ph][0] === a) act[a]()
+  })
+  reset()
+  vzAutoplay(el, [
+    { run: sendTok, caption: t('rb_c_demo1') },
+    { run: sendTok, caption: t('rb_c_demo2') },
+    { run: function(){ sendTok(); K.intro('rb_d_b') }, caption: t('rb_c_demo3') }
+  ], { ms: 2200, reset: reset, onStop: function(){ K.closeBub(); refresh() } })
 }
 
 // =====================================================================
 // rel-idempotency
 // =====================================================================
-vzI18n({
-  ri_title: 'Idempotency key race — two requests, one key',
-  ri_try: 'Pick <b>SELECT then INSERT</b> and step through the race; then switch to <b>Unique-constraint claim</b>. Repeat with the 💥 crash and the different-payload scenarios.',
-  ri_expect: 'Check-then-act charges twice in the race and in the crash. The claim gives one charge, a 409 while in progress, a replayed 201, lease recovery after the crash, and a 422 when a key is reused with another payload.',
-  ri_m_naive: 'SELECT then INSERT', ri_m_claim: 'Unique-constraint claim',
-  ri_s_race: 'Race (same key)', ri_s_crash: '💥 Crash mid-request', ri_s_payload: 'Same key, different payload',
-  ri_lane_a: 'Request A (€100, key K1)', ri_lane_b: 'Request B (€100, key K1)', ri_lane_retry: 'Client retry (€100, key K1)', ri_lane_b200: 'Request B (€200, key K1)',
-  ri_tbl_keys: 'Table idempotency_keys', ri_tbl_none: 'Not used — this version only checks the payments table before charging.',
-  ri_charges: 'Money moved', ri_none: 'nothing yet', ri_empty: '(empty)',
-  ri_col_key: 'key', ri_col_fp: 'fingerprint', ri_col_status: 'status', ri_col_owner: 'owner', ri_col_lease: 'locked_until', ri_col_resp: 'response',
-  ri_clock: 't = {s}s', ri_step: 'Step {i}/{n}', ri_by: 'by {who}',
-  ri_r_0: '0 rows', ri_r_found: '1 row found', ri_r_owner: '1 row → owner', ri_r_charged: '€{a} charged', ri_r_row: 'row written',
-  ri_r_409: '409 Conflict', ri_r_201: '201 Created', ri_r_replay: '201 (replayed)', ri_r_422: '422 Unprocessable', ri_r_200: '200 "already paid"',
-  ri_r_crash: '💥 crashed', ri_r_lease: '⏱ lease expired', ri_r_take: '1 row → new owner',
-  ri_c_start: 'Two requests carry the same idempotency key K1 (same client c1). Press Step to run them one statement at a time — interleaved, as a real server would.',
-  ri_n_sel_a: 'A checks the payments table for key K1: 0 rows, so it decides to charge.',
-  ri_n_sel_b: 'B checks before A has written anything — it also sees 0 rows. Both passed the check, and nothing stops them now: a check-then-act race.',
-  ri_n_chg_a: 'A calls the card processor: €100 charged.',
-  ri_n_chg_b: 'B charges €100 too. The SELECT protected nothing: it neither locks nor reserves the key.',
-  ri_n_ins_a: 'A records its payment row for K1.',
-  ri_n_ins_b: 'B records a second row for K1. Even a unique index here would only fail B <i>after</i> the money moved — the check must be the claim, and it must come first.',
-  ri_n_crash: '💥 A dies after the card was charged but before writing its row. The client got no response, so it retries with the same key.',
-  ri_n_sel_r: 'The retry checks the payments table: 0 rows, because A never wrote one.',
-  ri_n_chg_r: 'The retry charges the card again.',
-  ri_n_ins_r: 'The retry records its row. One payment from the customer\'s point of view, two charges.',
-  ri_n_sel_b2: 'B sends <b>€200</b> with the same key K1. The check finds a row and answers "already paid" — the client believes €200 went out. A silent wrong answer.',
-  ri_c_claim_a: 'A runs <code>INSERT … ON CONFLICT DO NOTHING</code>: 1 row inserted, so A <b>owns</b> K1 (IN_PROGRESS, owner A, lease 15 s). The unique primary key makes check-and-reserve one atomic step.',
-  ri_c_409: 'B runs the same INSERT: 0 rows, the key exists. It reads the row: IN_PROGRESS with a valid lease, so it answers <b>409 Conflict</b> ("still processing, retry later"). No charge.',
-  ri_c_eff_a: 'A runs its effect in one transaction: insert the payment, set status COMPLETED and store the response (201). They commit together or not at all.',
-  ri_c_replay: 'B retries: 0 rows again; the row is COMPLETED and the fingerprint matches, so B gets the <b>stored 201 replayed</b>. Same answer, no second charge.',
-  ri_c_crash: '💥 A dies after the claim, before its effect transaction. No money moved; the row is stuck IN_PROGRESS with owner A.',
-  ri_c_409r: 'The client retries 5 s later: 0 rows inserted; IN_PROGRESS and the lease (until 15 s) is still valid, so <b>409</b>. A might only be slow, and we must not run twice.',
-  ri_c_clock: '⏱ Time passes: t = 16 s. The lease has expired, so whoever owned K1 is presumed dead.',
-  ri_c_take: 'The retry takes over with a conditional UPDATE (<code>… WHERE status = \'IN_PROGRESS\' AND locked_until &lt; now()</code>): 1 row, so it is the new owner R. If two retries race here, only one UPDATE matches.',
-  ri_c_eff_r: 'Owner R runs the effect transaction: payment + COMPLETED + stored 201. Had A only been paused (e.g. a long GC) and woken up now, its <code>UPDATE … WHERE owner = \'A\'</code> would match 0 rows and roll back — the owner column acts as a fencing token.',
-  ri_c_422: 'B sends <b>€200</b> with key K1: 0 rows; the stored fingerprint (€100 → ACC-2) differs from this request, so <b>422</b>: "key reused with a different payload". The client bug surfaces instead of hiding.',
-  ri_o_one: '✓ Exactly one charge.', ri_o_two: '✗ The customer was charged twice.',
-  ri_o_wrong: '✗ One charge, but B was told its €200 payment succeeded.', ri_o_422: '✓ One charge; the mismatched request was rejected with 422.',
-  ri_c_mode: 'Mode: {m}. Scenario: {s}. Press Step.'
-}, {
-  ri_title: 'Race trên idempotency key — hai request, một key',
-  ri_try: 'Chọn <b>SELECT rồi INSERT</b> và đi từng bước qua race; sau đó chuyển sang <b>Claim bằng unique constraint</b>. Lặp lại với kịch bản 💥 crash và khác payload.',
-  ri_expect: 'Check-then-act charge hai lần trong race và khi crash. Claim cho đúng một lần charge, 409 khi đang xử lý, 201 được replay, phục hồi bằng lease sau crash, và 422 khi một key bị dùng lại với payload khác.',
-  ri_m_naive: 'SELECT rồi INSERT', ri_m_claim: 'Claim bằng unique constraint',
-  ri_s_race: 'Race (cùng key)', ri_s_crash: '💥 Crash giữa request', ri_s_payload: 'Cùng key, khác payload',
-  ri_lane_a: 'Request A (€100, key K1)', ri_lane_b: 'Request B (€100, key K1)', ri_lane_retry: 'Client retry (€100, key K1)', ri_lane_b200: 'Request B (€200, key K1)',
-  ri_tbl_keys: 'Bảng idempotency_keys', ri_tbl_none: 'Không dùng — phiên bản này chỉ kiểm tra bảng payments trước khi charge.',
-  ri_charges: 'Tiền đã bị trừ', ri_none: 'chưa có gì', ri_empty: '(trống)',
-  ri_col_key: 'key', ri_col_fp: 'fingerprint', ri_col_status: 'status', ri_col_owner: 'owner', ri_col_lease: 'locked_until', ri_col_resp: 'response',
-  ri_clock: 't = {s}s', ri_step: 'Bước {i}/{n}', ri_by: 'bởi {who}',
-  ri_r_0: '0 dòng', ri_r_found: 'tìm thấy 1 dòng', ri_r_owner: '1 dòng → owner', ri_r_charged: 'đã charge €{a}', ri_r_row: 'đã ghi dòng',
-  ri_r_409: '409 Conflict', ri_r_201: '201 Created', ri_r_replay: '201 (replay)', ri_r_422: '422 Unprocessable', ri_r_200: '200 "đã thanh toán"',
-  ri_r_crash: '💥 crash', ri_r_lease: '⏱ lease hết hạn', ri_r_take: '1 dòng → owner mới',
-  ri_c_start: 'Hai request mang cùng idempotency key K1 (cùng client c1). Bấm Bước để chạy từng câu lệnh một — xen kẽ nhau như trên server thật.',
-  ri_n_sel_a: 'A kiểm tra bảng payments với key K1: 0 dòng, nên quyết định charge.',
-  ri_n_sel_b: 'B kiểm tra trước khi A kịp ghi gì — cũng thấy 0 dòng. Cả hai đều qua bước kiểm tra và giờ không gì ngăn được chúng: race kiểu check-then-act.',
-  ri_n_chg_a: 'A gọi bộ xử lý thẻ: đã charge €100.',
-  ri_n_chg_b: 'B cũng charge €100. Câu SELECT không bảo vệ được gì: nó không lock cũng không giữ chỗ cho key.',
-  ri_n_ins_a: 'A ghi dòng payment cho K1.',
-  ri_n_ins_b: 'B ghi dòng thứ hai cho K1. Kể cả có unique index ở đây thì B cũng chỉ lỗi <i>sau khi</i> tiền đã bị trừ — bước kiểm tra phải chính là claim, và phải làm đầu tiên.',
-  ri_n_crash: '💥 A chết sau khi thẻ đã bị charge nhưng trước khi ghi dòng. Client không nhận được response nên retry với cùng key.',
-  ri_n_sel_r: 'Request retry kiểm tra bảng payments: 0 dòng, vì A chưa từng ghi.',
-  ri_n_chg_r: 'Request retry charge thẻ thêm lần nữa.',
-  ri_n_ins_r: 'Request retry ghi dòng của nó. Với khách hàng là một lần thanh toán, nhưng bị charge hai lần.',
-  ri_n_sel_b2: 'B gửi <b>€200</b> với cùng key K1. Bước kiểm tra thấy có dòng và trả "đã thanh toán" — client tưởng €200 đã đi. Một câu trả lời sai mà không ai hay.',
-  ri_c_claim_a: 'A chạy <code>INSERT … ON CONFLICT DO NOTHING</code>: chèn được 1 dòng, nên A <b>sở hữu</b> K1 (IN_PROGRESS, owner A, lease 15 s). Primary key unique biến kiểm-tra-và-giữ-chỗ thành một bước atomic.',
-  ri_c_409: 'B chạy cùng câu INSERT: 0 dòng, key đã tồn tại. Nó đọc dòng đó: IN_PROGRESS và lease còn hạn, nên trả <b>409 Conflict</b> ("đang xử lý, thử lại sau"). Không charge.',
-  ri_c_eff_a: 'A chạy effect trong một transaction: chèn payment, đặt status COMPLETED và lưu response (201). Tất cả cùng commit, hoặc không gì cả.',
-  ri_c_replay: 'B retry: lại 0 dòng; dòng đã COMPLETED và fingerprint khớp, nên B nhận <b>201 đã lưu được replay</b>. Cùng câu trả lời, không charge lần hai.',
-  ri_c_crash: '💥 A chết sau khi claim, trước transaction effect. Chưa có tiền nào bị trừ; dòng kẹt ở IN_PROGRESS với owner A.',
-  ri_c_409r: 'Client retry sau 5 s: chèn 0 dòng; IN_PROGRESS và lease (tới 15 s) còn hạn, nên <b>409</b>. A có thể chỉ đang chậm, và ta không được chạy hai lần.',
-  ri_c_clock: '⏱ Thời gian trôi: t = 16 s. Lease đã hết hạn, nên ai đang giữ K1 được coi là đã chết.',
-  ri_c_take: 'Request retry tiếp quản bằng một UPDATE có điều kiện (<code>… WHERE status = \'IN_PROGRESS\' AND locked_until &lt; now()</code>): 1 dòng, nên nó là owner mới R. Nếu hai retry cùng tranh ở đây, chỉ một UPDATE khớp.',
-  ri_c_eff_r: 'Owner R chạy transaction effect: payment + COMPLETED + lưu 201. Nếu A chỉ bị dừng (ví dụ GC dài) và giờ tỉnh lại, câu <code>UPDATE … WHERE owner = \'A\'</code> của nó khớp 0 dòng và bị rollback — cột owner đóng vai trò fencing token.',
-  ri_c_422: 'B gửi <b>€200</b> với key K1: 0 dòng; fingerprint đã lưu (€100 → ACC-2) khác request này, nên <b>422</b>: "key bị dùng lại với payload khác". Lỗi của client lộ ra thay vì bị giấu.',
-  ri_o_one: '✓ Đúng một lần charge.', ri_o_two: '✗ Khách hàng bị charge hai lần.',
-  ri_o_wrong: '✗ Một lần charge, nhưng B được báo rằng khoản €200 đã thành công.', ri_o_422: '✓ Một lần charge; request lệch payload bị từ chối với 422.',
-  ri_c_mode: 'Chế độ: {m}. Kịch bản: {s}. Bấm Bước.'
+reg({
+  ri_goal: ['Two payments carry the same key. How often is the card charged?', 'Hai thanh toán mang cùng một key. Thẻ bị charge mấy lần?'],
+  ri_s1: ['Race: check-then-insert', 'Race: kiểm tra rồi insert'], ri_s2: ['Race: unique claim', 'Race: claim duy nhất'], ri_s3: ['Crash mid-request', 'Crash giữa request'],
+  ri_m_naive: ['Check, then insert', 'Kiểm tra rồi insert'], ri_m_claim: ['Unique claim', 'Claim duy nhất'],
+  ri_a_run: ['▶ Run the race', '▶ Chạy race'], ri_a_crash: ['💥 Break it: A crashes mid-request', '💥 Phá thử: A crash giữa request'],
+  ri_n_run: ['click **▶ Run the race**.', 'bấm **▶ Chạy race**.'],
+  ri_n_claim: ['click **Unique claim** to compare.', 'bấm **Claim duy nhất** để so sánh.'],
+  ri_n_naive: ['click **Check, then insert** first.', 'bấm **Kiểm tra rồi insert** trước.'],
+  ri_n_crash: ['click **💥 Break it**: crash request A.', 'bấm **💥 Phá thử**: làm request A crash.'],
+  ri_n_other: ['click **{m}**, then crash that one too.', 'bấm **{m}**, rồi cũng làm nó crash.'],
+  ri_n_more: ['Done. Tap any step to learn it, or press Reset.', 'Xong. Chạm vào bước bất kỳ để xem giải thích, hoặc bấm Đặt lại.'],
+  ri_lane_a: ['Request A', 'Request A'], ri_lane_b: ['Request B', 'Request B'], ri_lane_r: ['Retry', 'Retry'], ri_time: ['time →', 'thời gian →'],
+  ri_db: ['Database', 'Database'], ri_db_naive: ['payment rows: {n}', 'số dòng payment: {n}'], ri_db_none: ['no key row yet', 'chưa có dòng key'],
+  ri_card: ['Card charged', 'Thẻ bị trừ'], ri_card_none: ['nothing yet', 'chưa có gì'], ri_owner: ['owner', 'owner'],
+  ri_e_chk: ['check: no row', 'kiểm tra: chưa có'], ri_e_chk2: ['check: no row!', 'kiểm tra: chưa có!'], ri_e_chg: ['charge €100', 'charge €100'],
+  ri_e_sav: ['save payment', 'lưu payment'], ri_e_clm: ['claim key: mine', 'claim: của tôi'], ri_e_409: ['key taken: 409', 'key đã giữ: 409'],
+  ri_e_eff: ['charge + save', 'charge + lưu'], ri_e_rep: ['done: replay 201', 'xong: trả lại 201'],
+  ri_e_crash: ['crashed', 'crash'], ri_e_lease: ['lease expires', 'lease hết hạn'], ri_e_take: ['take over', 'tiếp quản'],
+  ri_c_start: ['Two requests share key **K1**. Run them and watch the order of steps.', 'Hai request chung key **K1**. Chạy và xem thứ tự các bước.'],
+  ri_c1: ['A looks for key K1: no row, so it plans to charge.', 'A tìm key K1: chưa có dòng, nên định charge.'],
+  ri_c2: ['B looks before A wrote anything → also no row. Both passed the check.', 'B tìm khi A chưa ghi gì → cũng chưa có. Cả hai đều qua.'],
+  ri_c3: ['A passed the check → it charges €100.', 'A đã qua bước kiểm tra → charge €100.'],
+  ri_c4: ['B charges too. Looking never reserved the key: a **race condition**.', 'B cũng charge. Nhìn không giữ được key: đó là **race condition**.'],
+  ri_c5: ['A saves its payment row, after the money moved.', 'A lưu dòng payment, sau khi tiền đã đi.'],
+  ri_c6: ['B saves a second row → one purchase, two charges.', 'B lưu dòng thứ hai → một lần mua, hai lần charge.'],
+  ri_k1: ['A inserts the key in one atomic step → it owns K1: a **unique claim**.', 'A insert key trong một bước atomic → sở hữu K1: **claim duy nhất**.'],
+  ri_k2: ['B tries the same insert → key taken, still working: **409**, no charge.', 'B insert y hệt → key đang bị giữ: **409**, không charge.'],
+  ri_k3: ['A charges and saves together; the key becomes COMPLETED.', 'A charge và lưu cùng lúc; key thành COMPLETED.'],
+  ri_k4: ['B retries → key is COMPLETED, so B gets the stored reply. No new charge.', 'B retry → key đã COMPLETED, B nhận response đã lưu. Không charge thêm.'],
+  ri_x3: ['A died after charging, before saving → the client got no reply and retries.', 'A chết sau khi charge, trước khi lưu → client không nhận phản hồi, retry.'],
+  ri_x4: ['The retry looks: no row, because A never saved one.', 'Retry tìm: chưa có dòng, vì A chưa từng lưu.'],
+  ri_x5: ['No row → the retry charges again.', 'Không có dòng → retry charge thêm lần nữa.'],
+  ri_x6: ['The retry saves its row. One purchase, two charges.', 'Retry lưu dòng của nó. Một lần mua, hai lần charge.'],
+  ri_y2: ['A died right after claiming → no money moved, key stuck IN_PROGRESS.', 'A chết ngay sau khi claim → chưa trừ tiền, key kẹt IN_PROGRESS.'],
+  ri_y3: ['Retry at 5 s: A may only be slow → still **409**.', 'Retry ở giây 5: A có thể chỉ chậm → vẫn **409**.'],
+  ri_y4: ['At 16 s the **lease** (claim time limit) has expired: A is presumed dead.', 'Giây 16: **lease** (hạn giữ key) đã hết: coi như A đã chết.'],
+  ri_y5: ['The retry takes over the expired claim. Only one retry can win.', 'Retry tiếp quản claim hết hạn. Chỉ một retry thắng.'],
+  ri_y6: ['The new owner charges and saves once.', 'Owner mới charge và lưu đúng một lần.'],
+  ri_o_two: ['❌ Charged twice. Concept: check-then-act is not atomic.', '❌ Bị charge hai lần. Khái niệm: check-then-act không atomic.'],
+  ri_o_one: ['✅ Charged once. Concept: atomic claim on the idempotency key.', '✅ Chỉ charge một lần. Khái niệm: claim atomic trên idempotency key.'],
+  ri_o_crash: ['✅ Charged once, after the lease expired. Concept: lease recovery.', '✅ Charge một lần, sau khi lease hết hạn. Khái niệm: phục hồi bằng lease.'],
+  ri_q: ['A crashes mid-request and the client retries with the same key. What happens?', 'A crash giữa request và client retry cùng key. Chuyện gì xảy ra?'],
+  ri_q_a: ['Charged twice', 'Charge hai lần'], ri_q_b: ['Charged exactly once', 'Charge đúng một lần'], ri_q_c: ['Stuck forever', 'Kẹt mãi mãi'],
+  ri_w_naive: ['The first charge left no record, so the retry charges again.', 'Lần charge đầu không để lại dấu vết, nên retry charge lại.'],
+  ri_w_claim: ['The claim blocks retries until the lease expires; then one takes over.', 'Claim chặn retry đến khi lease hết hạn; rồi một retry tiếp quản.'],
+  ri_d_key: ['**Idempotency key**: one id per payment, resent on every retry.', '**Idempotency key**: một id mỗi thanh toán, gửi lại mọi retry.'],
+  ri_d_chk: ['**Check then insert**: looking is not reserving. Others slip in.', '**Kiểm tra rồi insert**: nhìn không phải giữ chỗ.'],
+  ri_d_chg: ['**Charge**: money moves. A database rollback cannot undo it.', '**Charge**: tiền đã đi. Rollback DB không hoàn lại được.'],
+  ri_d_sav: ['**Save**: writes the payment row, too late to prevent duplicates.', '**Lưu**: ghi dòng payment, đã muộn để chặn trùng.'],
+  ri_d_clm: ['**Unique claim**: INSERT on a unique key. Exactly one wins.', '**Claim duy nhất**: INSERT vào key unique. Chỉ một thắng.'],
+  ri_d_409: ['**409 Conflict**: someone else owns the key. Retry later.', '**409 Conflict**: key đang có chủ. Thử lại sau.'],
+  ri_d_eff: ['**One transaction**: payment, COMPLETED and stored reply commit together.', '**Một transaction**: payment, COMPLETED và response commit cùng nhau.'],
+  ri_d_rep: ['**Replay**: return the stored reply, never charge again.', '**Replay**: trả response đã lưu, không charge lại.'],
+  ri_d_crash: ['**Crash**: the process died here. Later steps never ran.', '**Crash**: tiến trình chết ở đây. Bước sau không chạy.'],
+  ri_d_lease: ['**Lease**: the claim expires, so a dead owner cannot block forever.', '**Lease**: claim có hạn, owner chết không chặn mãi.'],
+  ri_d_take: ['**Take over**: a conditional UPDATE lets only one retry win.', '**Tiếp quản**: UPDATE có điều kiện, chỉ một retry thắng.']
 })
 
 VIZ['rel-idempotency'] = function(el){
-  const FP100 = 'fp(€100→ACC-2)'
-  const SQL = {
-    sel: "SELECT count(*) FROM payments\nWHERE client_id = 'c1' AND idem_key = 'K1';",
-    chg: a => `POST card-processor /charges  amount=${a}`,
-    insPay: "INSERT INTO payments (client_id, idem_key, amount)\nVALUES ('c1', 'K1', 100);",
-    claim: w => `INSERT INTO idempotency_keys\n  (client_id, idem_key, fingerprint, status, owner,\n   locked_until)\nVALUES ('c1', 'K1', '${w === 'B2' ? 'fp(€200→ACC-2)' : FP100}',\n  'IN_PROGRESS', '${w}', now() + interval '15 s')\nON CONFLICT DO NOTHING;`,
-    read: "SELECT fingerprint, status, response,\n  locked_until < now() AS expired\nFROM idempotency_keys\nWHERE client_id = 'c1' AND idem_key = 'K1';",
-    eff: w => `BEGIN;\nINSERT INTO payments (client_id, idem_key, amount)\n  VALUES ('c1', 'K1', 100);\nUPDATE idempotency_keys\n  SET status = 'COMPLETED', response = '201 …'\n  WHERE client_id = 'c1' AND idem_key = 'K1'\n    AND owner = '${w}';\nCOMMIT;`,
-    take: "UPDATE idempotency_keys\n  SET owner = 'R', locked_until = now() + interval '15 s'\nWHERE client_id = 'c1' AND idem_key = 'K1'\n  AND status = 'IN_PROGRESS' AND locked_until < now();"
+  const K = mkKit(el)
+  const E = function(lane, ico, txt, def, cap, fx){ return { lane: lane, ico: ico, txt: txt, def: def, cap: cap, fx: fx || {} } }
+  function script(md, sc){
+    if (md === 'naive' && sc === 'race') return [
+      E('A', '🔍', 'ri_e_chk', 'ri_d_chk', 'ri_c1'), E('B', '🔍', 'ri_e_chk2', 'ri_d_chk', 'ri_c2'),
+      E('A', '💳', 'ri_e_chg', 'ri_d_chg', 'ri_c3', { charge: 'A' }), E('B', '💳', 'ri_e_chg', 'ri_d_chg', 'ri_c4', { charge: 'B', cls: 'bad' }),
+      E('A', '💾', 'ri_e_sav', 'ri_d_sav', 'ri_c5', { pay: 1 }), E('B', '💾', 'ri_e_sav', 'ri_d_sav', 'ri_c6', { pay: 1 })]
+    if (md === 'claim' && sc === 'race') return [
+      E('A', '🔑', 'ri_e_clm', 'ri_d_clm', 'ri_k1', { row: ['IN_PROGRESS', 'A'], cls: 'good' }), E('B', '✋', 'ri_e_409', 'ri_d_409', 'ri_k2', { cls: 'wait' }),
+      E('A', '💳', 'ri_e_eff', 'ri_d_eff', 'ri_k3', { charge: 'A', row: ['COMPLETED', 'A'] }), E('B', '↩', 'ri_e_rep', 'ri_d_rep', 'ri_k4', { cls: 'good' })]
+    if (md === 'naive') return [
+      E('A', '🔍', 'ri_e_chk', 'ri_d_chk', 'ri_c1'), E('A', '💳', 'ri_e_chg', 'ri_d_chg', 'ri_c3', { charge: 'A' }),
+      E('A', '💥', 'ri_e_crash', 'ri_d_crash', 'ri_x3', { cls: 'bad' }), E('B', '🔍', 'ri_e_chk', 'ri_d_chk', 'ri_x4'),
+      E('B', '💳', 'ri_e_chg', 'ri_d_chg', 'ri_x5', { charge: 'retry', cls: 'bad' }), E('B', '💾', 'ri_e_sav', 'ri_d_sav', 'ri_x6', { pay: 1 })]
+    return [
+      E('A', '🔑', 'ri_e_clm', 'ri_d_clm', 'ri_k1', { row: ['IN_PROGRESS', 'A'], cls: 'good' }), E('A', '💥', 'ri_e_crash', 'ri_d_crash', 'ri_y2', { cls: 'bad' }),
+      E('B', '✋', 'ri_e_409', 'ri_d_409', 'ri_y3', { cls: 'wait' }), E('B', '⏱', 'ri_e_lease', 'ri_d_lease', 'ri_y4', { cls: 'wait' }),
+      E('B', '🔑', 'ri_e_take', 'ri_d_take', 'ri_y5', { row: ['IN_PROGRESS', 'R'], cls: 'good' }), E('B', '💳', 'ri_e_eff', 'ri_d_eff', 'ri_y6', { charge: 'R', row: ['COMPLETED', 'R'] })]
   }
-  let mode = 'naive', scen = 'race', S, steps, idx
-  const keyRow = (owner, fp) => ({ fp: fp, status: 'IN_PROGRESS', owner: owner, lease: S.clock + 15, resp: '—' })
-  const complete = owner => { S.rows.forEach(r => { if (r.owner === owner) { r.status = 'COMPLETED'; r.resp = '201'; r.lease = '—' } }) }
+  let mode = 'naive', scen = 'race', S, running = false, timer = null
+  let ran = {}
+  function fresh(){ S = { ev: script(mode, scen), n: 0, charges: [], row: null, pay: 0 } }
 
-  function build(){
-    const A = 'A', B = 'B', L = []
-    const s = (lane, sql, res, cap, go) => L.push({ lane: lane, sql: sql, res: res, cap: cap, go: go || function(){} })
-    const charge = (who, amt) => S.charges.push({ who: who, amt: amt })
-    if (mode === 'naive') {
-      if (scen === 'race') {
-        s(A, SQL.sel, t('ri_r_0'), t('ri_n_sel_a'))
-        s(B, SQL.sel, t('ri_r_0'), t('ri_n_sel_b'))
-        s(A, SQL.chg(100), t('ri_r_charged', { a: 100 }), t('ri_n_chg_a'), () => charge('A', 100))
-        s(B, SQL.chg(100), t('ri_r_charged', { a: 100 }), t('ri_n_chg_b'), () => charge('B', 100))
-        s(A, SQL.insPay, t('ri_r_201'), t('ri_n_ins_a'))
-        s(B, SQL.insPay, t('ri_r_201'), t('ri_n_ins_b'))
-      } else if (scen === 'crash') {
-        s(A, SQL.sel, t('ri_r_0'), t('ri_n_sel_a'))
-        s(A, SQL.chg(100), t('ri_r_charged', { a: 100 }), t('ri_n_chg_a'), () => charge('A', 100))
-        s(A, null, t('ri_r_crash'), t('ri_n_crash'))
-        s(B, SQL.sel, t('ri_r_0'), t('ri_n_sel_r'))
-        s(B, SQL.chg(100), t('ri_r_charged', { a: 100 }), t('ri_n_chg_r'), () => charge('retry', 100))
-        s(B, SQL.insPay, t('ri_r_201'), t('ri_n_ins_r'))
-      } else {
-        s(A, SQL.sel, t('ri_r_0'), t('ri_n_sel_a'))
-        s(A, SQL.chg(100), t('ri_r_charged', { a: 100 }), t('ri_n_chg_a'), () => charge('A', 100))
-        s(A, SQL.insPay, t('ri_r_201'), t('ri_n_ins_a'))
-        s(B, SQL.sel, t('ri_r_found') + ' → ' + t('ri_r_200'), t('ri_n_sel_b2'))
-      }
-    } else {
-      if (scen === 'race') {
-        s(A, SQL.claim('A'), t('ri_r_owner'), t('ri_c_claim_a'), () => S.rows.push(keyRow('A', FP100)))
-        s(B, SQL.claim('B') + '\n-- 0 rows\n' + SQL.read, t('ri_r_0') + ' → ' + t('ri_r_409'), t('ri_c_409'))
-        s(A, SQL.eff('A'), t('ri_r_201'), t('ri_c_eff_a'), () => { charge('A', 100); complete('A') })
-        s(B, SQL.claim('B') + '\n-- 0 rows\n' + SQL.read, t('ri_r_0') + ' → ' + t('ri_r_replay'), t('ri_c_replay'))
-      } else if (scen === 'crash') {
-        s(A, SQL.claim('A'), t('ri_r_owner'), t('ri_c_claim_a'), () => S.rows.push(keyRow('A', FP100)))
-        s(A, null, t('ri_r_crash'), t('ri_c_crash'))
-        s(B, SQL.claim('R') + '\n-- 0 rows\n' + SQL.read, t('ri_r_0') + ' → ' + t('ri_r_409'), t('ri_c_409r'), () => { S.clock = 5 })
-        s(B, null, t('ri_r_lease'), t('ri_c_clock'), () => { S.clock = 16 })
-        s(B, SQL.read + '\n-- IN_PROGRESS, expired = true\n' + SQL.take, t('ri_r_take'), t('ri_c_take'),
-          () => S.rows.forEach(r => { r.owner = 'R'; r.lease = S.clock + 15 }))
-        s(B, SQL.eff('R'), t('ri_r_201'), t('ri_c_eff_r'), () => { charge('R', 100); complete('R') })
-      } else {
-        s(A, SQL.claim('A'), t('ri_r_owner'), t('ri_c_claim_a'), () => S.rows.push(keyRow('A', FP100)))
-        s(A, SQL.eff('A'), t('ri_r_201'), t('ri_c_eff_a'), () => { charge('A', 100); complete('A') })
-        s(B, SQL.claim('B2') + '\n-- 0 rows\n' + SQL.read, t('ri_r_0') + ' → ' + t('ri_r_422'), t('ri_c_422'))
-      }
-    }
-    return L
-  }
-  function reset(){ S = { rows: [], charges: [], clock: 0 }; steps = build(); idx = 0 }
+  const body = KCSS + `<style>
+.ri-grid{display:grid;gap:6px;align-items:stretch}
+.ri-lane{font-size:12px;font-weight:800;display:flex;align-items:center;color:var(--text)}
+.ri-time{font-size:11px;font-weight:700;color:var(--muted);text-align:center}
+.ri-cell{min-height:66px;border-radius:10px;border:1.5px dashed var(--border2);display:flex;align-items:stretch;justify-content:center}
+.ri-ev{flex:1;border-radius:9px;padding:6px 3px;border:2px solid var(--border2);background:var(--bg2);cursor:help;animation:rx-pop2 .35s ease-out;font-size:11.5px;font-weight:700;line-height:1.25;text-align:center;display:flex;flex-direction:column;justify-content:center;overflow-wrap:anywhere}
+.ri-ev b{display:block;font-size:17px}
+.ri-ev.bad{border-color:var(--red);background:var(--red-bg)}.ri-ev.wait{border-color:var(--amber);background:var(--amber-bg)}.ri-ev.good{border-color:var(--green);background:var(--green-bg)}
+.ri-ev.cur{box-shadow:0 0 0 3px var(--accent-lt)}
+.ri-boxes{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.ri-box{flex:1 1 200px;border:1.5px solid var(--border2);border-radius:var(--radius);padding:.45rem .6rem;background:var(--bg2);font-size:12.5px;min-height:62px}
+.ri-box h4{margin:0 0 4px;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.ri-coin{display:inline-block;margin:2px;padding:2px 9px;border-radius:999px;font-weight:800;background:var(--amber-bg);border:1.5px solid var(--amber);animation:rx-pop2 .35s ease-out}
+.ri-coin.dup{background:var(--red-bg);border-color:var(--red);color:var(--red)}
+.ri-key{display:inline-block;padding:2px 9px;border-radius:6px;font-weight:800;background:var(--bg3)}
+</style>
+<div class="rx-seg"><button type="button" class="viz-btn" data-act="mode" data-val="naive">${t('ri_m_naive')}</button><button type="button" class="viz-btn" data-act="mode" data-val="claim">${t('ri_m_claim')}</button>${chipH('ri_d_key', 'key K1')}</div>
+<div class="ri-grid"></div>
+<div class="ri-boxes"></div>` + footH()
+  el.innerHTML = vzShell(`<span class="rx-goal">${t('ri_goal')}</span>`, body)
+  const q = function(s){ return el.querySelector(s) }
 
-  function outcome(){
-    if (idx < steps.length) return ''
-    const n = S.charges.length
-    if (n > 1) return relBanner(false, t('ri_o_two'))
-    if (mode === 'naive' && scen === 'payload') return relBanner(false, t('ri_o_wrong'))
-    if (scen === 'payload') return relBanner(true, t('ri_o_422'))
-    return relBanner(true, t('ri_o_one'))
+  function cell(L, c){
+    const e = c < S.n && S.ev[c].lane === L ? S.ev[c] : null
+    return `<div class="ri-cell">${e ? `<div class="ri-ev ${e.fx.cls || ''}${c === S.n - 1 ? ' cur' : ''}" role="button" tabindex="0" data-def="${e.def}"><b>${e.ico}</b>${t(e.txt)}</div>` : ''}</div>`
   }
-  function lane(id){
+  function drawGrid(){
+    const g = q('.ri-grid'); if (!g) return
+    const n = S.ev.length, names = [t('ri_lane_a'), scen === 'crash' ? t('ri_lane_r') : t('ri_lane_b')]
     let h = ''
-    steps.slice(0, idx).forEach(function(s, i){
-      if (s.lane !== id) return
-      const cur = i === idx - 1
-      h += `<div style="border:${cur ? 2 : 1}px solid var(${cur ? '--accent' : '--border'});border-radius:6px;padding:4px 6px;margin:4px 0;background:var(--bg)">` +
-        `<div style="font-size:12px;font-weight:700">${i + 1}. ${s.res}</div>${s.sql ? relCode(s.sql) : ''}</div>`
-    })
-    return h || `<div style="font-size:12px;color:var(--muted)">—</div>`
-  }
-  function render(caption){
-    const q = s => el.querySelector(s)
-    q('.ri-tools').innerHTML =
-      relRow(relBtn('mode', 'naive', t('ri_m_naive'), mode === 'naive') + relBtn('mode', 'claim', t('ri_m_claim'), mode === 'claim')) +
-      relRow(relBtn('scen', 'race', t('ri_s_race'), scen === 'race') + relBtn('scen', 'crash', t('ri_s_crash'), scen === 'crash', 'bad') +
-        relBtn('scen', 'payload', t('ri_s_payload'), scen === 'payload'))
-    const bTitle = scen === 'crash' ? t('ri_lane_retry') : scen === 'payload' ? t('ri_lane_b200') : t('ri_lane_b')
-    q('.ri-lanes').innerHTML = relBox(t('ri_lane_a'), lane('A')) + relBox(bTitle, lane('B'))
-    let tbl
-    if (mode === 'naive') tbl = `<div style="font-size:12px;color:var(--muted)">${t('ri_tbl_none')}</div>`
-    else {
-      const th = ['ri_col_key', 'ri_col_fp', 'ri_col_status', 'ri_col_owner', 'ri_col_lease', 'ri_col_resp'].map(k => `<th style="text-align:left;padding:2px 6px">${t(k)}</th>`).join('')
-      const rows = S.rows.map(r => `<tr><td style="padding:2px 6px">c1 / K1</td><td style="padding:2px 6px">${vzEsc(r.fp)}</td><td style="padding:2px 6px"><b>${r.status}</b></td><td style="padding:2px 6px">${r.owner}</td><td style="padding:2px 6px">${r.lease === '—' ? '—' : r.lease + ' s'}</td><td style="padding:2px 6px">${r.resp}</td></tr>`).join('')
-      tbl = `<div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:12px;width:100%"><thead><tr>${th}</tr></thead><tbody>${rows || `<tr><td colspan="6" style="padding:2px 6px;color:var(--muted)">${t('ri_empty')}</td></tr>`}</tbody></table></div>`
+    if (K.narrow()) {   // phone: time runs downwards, one column per request
+      g.style.gridTemplateColumns = '1fr 1fr'
+      h = names.map(function(x){ return `<div class="ri-lane" style="justify-content:center">${x} ↓</div>` }).join('')
+      for (let c = 0; c < n; c++) h += cell('A', c) + cell('B', c)
+    } else {
+      g.style.gridTemplateColumns = `76px repeat(${n},minmax(0,1fr))`
+      h = `<div></div><div class="ri-time" style="grid-column:span ${n}">${t('ri_time')}</div>`
+      ;['A', 'B'].forEach(function(L, i){
+        h += `<div class="ri-lane">${names[i]}</div>`
+        for (let c = 0; c < n; c++) h += cell(L, c)
+      })
     }
-    const ch = S.charges.length
-      ? S.charges.map(c => `<span class="vz-chip" style="margin:2px">€${c.amt} ${t('ri_by', { who: c.who })}</span>`).join('')
-      : `<span style="font-size:12px;color:var(--muted)">${t('ri_none')}</span>`
-    q('.ri-db').innerHTML = relBox(t('ri_tbl_keys'), tbl) + relBox(`${t('ri_charges')} (€${S.charges.reduce((a, c) => a + c.amt, 0)})`, ch)
-    q('.ri-meta').innerHTML = `<span class="vz-chip">${t('ri_clock', { s: S.clock })}</span> <span class="vz-chip">${t('ri_step', { i: idx, n: steps.length })}</span>`
-    q('.ri-out').innerHTML = outcome()
-    const st = el.querySelector('[data-vz="step"]'); if (st) st.disabled = idx >= steps.length
-    vzCaption(el, caption)
+    g.innerHTML = h
   }
-  function step(){
-    if (idx >= steps.length) return false
-    const s = steps[idx++]
-    if (idx > 1) S.clock++
-    s.go()
-    render(s.cap)
-    return idx < steps.length
+  function drawBoxes(){
+    const total = S.charges.length
+    const coins = total ? S.charges.map(function(c, i){ return `<span class="ri-coin${i > 0 ? ' dup' : ''}">€100 · ${c}</span>` }).join('') : `<span style="color:var(--muted)">${t('ri_card_none')}</span>`
+    const db = mode === 'naive' ? t('ri_db_naive', { n: S.pay })
+      : S.row ? `<span class="ri-key">K1</span> <b>${S.row[0]}</b> · ${t('ri_owner')} ${S.row[1]}` : t('ri_db_none')
+    q('.ri-boxes').innerHTML = `<div class="ri-box"><h4>🗄 ${t('ri_db')}</h4>${db}</div><div class="ri-box"><h4>💳 ${t('ri_card')}: €${total * 100}</h4>${coins}</div>`
   }
-  const body = `<div class="ri-tools"></div>
-    <div class="ri-meta" style="margin-bottom:.4rem"></div>
-    <div class="ri-lanes" style="display:flex;flex-wrap:wrap;gap:8px"></div>
-    <div class="ri-db" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div>
-    <div class="ri-out"></div>
-    ${vzControls({ play: true, step: true, speed: true })}`
-  el.innerHTML = vzShell(t('ri_title'), body, t('ri_try'), t('ri_expect'))
-  reset()
-  const P = relPlayer(el, step, 1800)
-  el.onclick = function(e){
-    const b = e.target.closest('button'); if (!b) return
-    const vz = b.getAttribute('data-vz'), sp = b.getAttribute('data-speed'), act = b.getAttribute('data-act'), val = b.getAttribute('data-val')
-    if (vz === 'play') { if (idx >= steps.length) { reset() } return P.toggle() }
-    if (vz === 'step') { P.stop(); return step() }
-    if (vz === 'reset') { P.stop(); reset(); return render(t('ri_c_start')) }
-    if (sp) return P.setSpeed(sp)
-    if (act === 'mode' || act === 'scen') {
-      P.stop()
-      if (act === 'mode') mode = val; else scen = val
-      reset()
-      return render(t('ri_c_mode', { m: t('ri_m_' + mode), s: t('ri_s_' + scen) }))
+  const draw = function(){ drawGrid(); drawBoxes() }
+  const other = function(){ return mode === 'naive' ? 'claim' : 'naive' }
+  function plan(){
+    const doneN = ran['naive/race'], doneC = ran['claim/race']
+    if (!doneN || !doneC) {
+      const want = !doneN ? 'naive' : 'claim'
+      if (mode !== want) return { prim: `[data-val="${want}"]`, next: t(!doneN ? 'ri_n_naive' : 'ri_n_claim') }
+      return { run: true, prim: '[data-act="run"]', next: t('ri_n_run') }
     }
+    if (!ran[mode + '/crash']) return { crash: true, prim: '[data-act="crash"]', next: t('ri_n_crash') }
+    if (!ran[other() + '/crash']) return { prim: `[data-val="${other()}"]`, next: t('ri_n_other', { m: t('ri_m_' + other()) }) }
+    return { prim: '__none__', next: t('ri_n_more') }
   }
-  render(t('ri_c_start'))
+  function refresh(){
+    const idx = !ran['naive/race'] ? 0 : !ran['claim/race'] ? 1 : !(ran['naive/crash'] || ran['claim/crash']) ? 2 : 3
+    vzSteps(el, [t('ri_s1'), t('ri_s2'), t('ri_s3')], idx)
+    const p = plan(), idle = !running && !K.pend
+    K.put('.rx-acts', (idle && p.run ? `<button type="button" class="viz-btn" data-act="run">${t('ri_a_run')}</button>` : '') +
+      (idle && p.crash ? `<button type="button" class="viz-btn" data-act="crash">${t('ri_a_crash')}</button>` : ''))
+    K.next(K.pend ? t('rx_pick') : running ? t('rx_watch') : p.next)
+    el.querySelectorAll('[data-act="mode"]').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-val') === mode); b.disabled = !idle })
+    vzPrimary(el, idle ? p.prim : '__none__')
+    K.score()
+  }
+  function stop(){ if (timer) { clearInterval(timer); timer = null } running = false }
+  function reset(keep){
+    stop(); K.pend = null; K.closeBub(); K.clear()
+    if (!keep) { ran = {}; mode = 'naive' }
+    scen = 'race'; fresh(); draw(); vzCaption(el, t('ri_c_start')); refresh()
+  }
+  function applyEv(){
+    const e = S.ev[S.n]; if (!e) return
+    S.n++
+    if (e.fx.charge) S.charges.push(e.fx.charge)
+    if (e.fx.pay) S.pay += e.fx.pay
+    if (e.fx.row) S.row = e.fx.row
+    draw(); vzCaption(el, t(e.cap))
+  }
+  function finish(){
+    stop(); ran[mode + '/' + scen] = true
+    const two = S.charges.length > 1
+    K.banner(two ? 'bad' : 'ok', t(two ? 'ri_o_two' : scen === 'crash' ? 'ri_o_crash' : 'ri_o_one'))
+    refresh()
+  }
+  function run(){
+    fresh(); running = true; draw(); refresh(); applyEv()
+    timer = vzTick(el, function(){ if (S.n >= S.ev.length) finish(); else applyEv() }, 1300)
+  }
+  wire(el, K, function(tg){
+    const b = tg.closest('button'); if (!b) return
+    if (b.getAttribute('data-vz') === 'reset') return reset(false)
+    const a = b.getAttribute('data-act')
+    if (running || K.pend) return
+    if (a === 'mode') { mode = b.getAttribute('data-val'); reset(true) }
+    else if (a === 'run') { K.clear(); scen = 'race'; run() }
+    else if (a === 'crash') {
+      scen = 'crash'; fresh(); draw()
+      K.ask({ q: t('ri_q'), right: mode === 'naive' ? 'a' : 'b', why: t(mode === 'naive' ? 'ri_w_naive' : 'ri_w_claim'),
+        opts: [['a', t('ri_q_a')], ['b', t('ri_q_b')], ['c', t('ri_q_c')]], go: run })
+      refresh()
+    }
+  })
+  reset(false)
+  vzAutoplay(el, [0, 1, 2, 3, 4, 5].map(function(){ return { run: function(){ applyEv(); refresh() } } }),
+    { ms: 1500, reset: function(){ reset(false) }, onStop: function(i, fin){ K.closeBub(); if (fin) finish(); else refresh() } })
 }
 
 // =====================================================================
 // rel-outbox
 // =====================================================================
-vzI18n({
-  ro_title: 'Dual write vs transactional outbox — saved the order, published the event?',
-  ro_try: 'In <b>Dual write</b>, pick a crash point and step through. Then switch to <b>Outbox + relay</b>, pick "relay crashes after publish" and step with the idempotent consumer OFF, then ON.',
-  ro_expect: 'Dual write loses the event (crash after commit) or publishes a ghost (crash before commit). The outbox never loses or invents an event, but may deliver it twice — the inbox table turns that into one effect.',
-  ro_m_dual: 'Dual write', ro_m_outbox: 'Outbox + relay',
-  ro_k_none: 'No crash', ro_k_afterCommit: '💥 after DB commit, before publish', ro_k_afterPublish: '💥 after publish, before DB commit',
-  ro_k_beforeCommit: '💥 app crashes before COMMIT', ro_k_relay: '💥 relay crashes after publish, before marking sent',
-  ro_inbox: 'Idempotent consumer (inbox)', ro_on: 'ON', ro_off: 'OFF',
-  ro_db: 'Order service database', ro_orders: 'orders', ro_outbox: 'outbox', ro_broker: 'Broker topic "orders"',
-  ro_consumer: 'Consumer (notification service)', ro_processed: 'processed_messages', ro_emails: 'emails sent',
-  ro_empty: '(empty)', ro_sent: 'sent', ro_unsent: 'unsent', ro_uncommitted: 'uncommitted', ro_na: 'not used in dual write',
-  ro_a_app: 'App', ro_a_relay: 'Relay', ro_a_consumer: 'Consumer', ro_steps: 'Steps', ro_step: 'Step {i}/{n}',
-  ro_c_start: 'Order 42 must be saved in Postgres <i>and</i> announced on the broker so the notification service emails the customer. Press Step.',
-  ro_c_mode: 'Mode: {m}. Crash: {k}. Press Step.',
-  ro_c_d_commit: 'The order is committed in Postgres. Now the app must also tell the broker — a second, separate system.',
-  ro_c_d_pub: 'The app publishes OrderCreated(42). Two writes to two systems with no transaction spanning both: that is the dual write.',
-  ro_c_d_crash1: '💥 The pod dies right after COMMIT, before publishing. On restart nothing remembers that an event is owed — no retry can happen because nobody knows anything is missing.',
-  ro_c_d_begin: 'Variant: publish inside the transaction, before COMMIT ("so we never lose the event"). Order 42 exists only inside this open transaction.',
-  ro_c_d_pub2: 'OrderCreated(42) is published while the transaction is still open. The message is out and cannot be un-sent.',
-  ro_c_d_crash2: '💥 The pod dies before COMMIT. Postgres rolls the transaction back: order 42 never existed.',
-  ro_c_ghost: 'The consumer processes OrderCreated(42) and emails the customer about an order that does not exist.',
-  ro_c_consume: 'The consumer reads message {id} and sends the confirmation email.',
-  ro_c_consume_inbox: 'The consumer inserts message id {id} into processed_messages (1 row = first time) and sends the email in the same transaction.',
-  ro_c_o_commit: 'Order and event are written in <b>one local transaction</b>: both rows exist or neither does. No network call yet.',
-  ro_c_o_poll: 'The relay polls unsent rows. <code>FOR UPDATE SKIP LOCKED</code> lets several relay instances share the work without grabbing the same row.',
-  ro_c_o_pub: 'The relay publishes message 1 (the outbox id travels with it as the message id).',
-  ro_c_o_mark: 'Marked as sent. Had the relay died before this line, the row would still be unsent and published again — at-least-once.',
-  ro_c_o_begin: 'Both rows are inserted inside one still-open transaction.',
-  ro_c_o_crash: '💥 The app dies before COMMIT. Postgres rolls back both rows: no order, no event. Consistent — the client gets an error and can retry with its idempotency key.',
-  ro_c_o_nothing: 'The relay finds no unsent rows. Nothing was half-done.',
-  ro_c_o_crashr: '💥 The relay dies after publishing but before <code>UPDATE … sent_at</code>. Its transaction rolls back: row 1 is still unsent and its lock is released.',
-  ro_c_o_repoll: 'The relay restarts and polls again: row 1 is still unsent.',
-  ro_c_o_repub: 'Message 1 is published a second time. The topic now holds two copies — at-least-once delivery.',
-  ro_c_dup_skip: 'Copy 2 of message 1: <code>INSERT INTO processed_messages … ON CONFLICT DO NOTHING</code> affects 0 rows, so the consumer skips it. Duplicate absorbed.',
-  ro_c_dup_twice: 'Copy 2 of message 1 is processed like a new message: a second email. At-least-once without an idempotent consumer means duplicates.',
-  ro_o_ok: '✓ Consistent: order 42 exists and exactly one email was sent.',
-  ro_o_ok_dup: '✓ The broker delivered message 1 twice (at-least-once); the inbox turned it into exactly one effect.',
-  ro_o_none: '✓ Consistent: neither the order nor the event exists.',
-  ro_o_lost: '✗ Lost event: order 42 is committed but no message was ever published — downstream will never know.',
-  ro_o_ghost: '✗ Ghost event: an email went out for order 42, which does not exist.',
-  ro_o_dup: '✗ Duplicate effect: the customer got {n} emails for one order.'
-}, {
-  ro_title: 'Dual write và transactional outbox — đã lưu order, đã publish event chưa?',
-  ro_try: 'Ở <b>Dual write</b>, chọn một điểm crash rồi đi từng bước. Sau đó chuyển sang <b>Outbox + relay</b>, chọn "relay crash sau khi publish" và đi từng bước khi idempotent consumer TẮT, rồi BẬT.',
-  ro_expect: 'Dual write làm mất event (crash sau commit) hoặc publish một event ma (crash trước commit). Outbox không bao giờ mất hay bịa ra event, nhưng có thể giao hai lần — bảng inbox biến điều đó thành một effect duy nhất.',
-  ro_m_dual: 'Dual write', ro_m_outbox: 'Outbox + relay',
-  ro_k_none: 'Không crash', ro_k_afterCommit: '💥 sau DB commit, trước publish', ro_k_afterPublish: '💥 sau publish, trước DB commit',
-  ro_k_beforeCommit: '💥 app crash trước COMMIT', ro_k_relay: '💥 relay crash sau publish, trước khi đánh dấu đã gửi',
-  ro_inbox: 'Idempotent consumer (inbox)', ro_on: 'BẬT', ro_off: 'TẮT',
-  ro_db: 'Database của order service', ro_orders: 'orders', ro_outbox: 'outbox', ro_broker: 'Topic "orders" trên broker',
-  ro_consumer: 'Consumer (notification service)', ro_processed: 'processed_messages', ro_emails: 'email đã gửi',
-  ro_empty: '(trống)', ro_sent: 'đã gửi', ro_unsent: 'chưa gửi', ro_uncommitted: 'chưa commit', ro_na: 'không dùng trong dual write',
-  ro_a_app: 'App', ro_a_relay: 'Relay', ro_a_consumer: 'Consumer', ro_steps: 'Các bước', ro_step: 'Bước {i}/{n}',
-  ro_c_start: 'Order 42 phải được lưu trong Postgres <i>và</i> được thông báo lên broker để notification service gửi email cho khách. Bấm Bước.',
-  ro_c_mode: 'Chế độ: {m}. Crash: {k}. Bấm Bước.',
-  ro_c_d_commit: 'Order đã commit trong Postgres. Giờ app còn phải báo cho broker — một hệ thống thứ hai, tách biệt.',
-  ro_c_d_pub: 'App publish OrderCreated(42). Hai lần ghi vào hai hệ thống mà không có transaction nào bao cả hai: đó là dual write.',
-  ro_c_d_crash1: '💥 Pod chết ngay sau COMMIT, trước khi publish. Khi khởi động lại, không gì nhớ rằng còn nợ một event — không thể retry vì không ai biết có thứ bị thiếu.',
-  ro_c_d_begin: 'Biến thể: publish bên trong transaction, trước COMMIT ("để không bao giờ mất event"). Order 42 chỉ tồn tại bên trong transaction đang mở này.',
-  ro_c_d_pub2: 'OrderCreated(42) được publish khi transaction vẫn đang mở. Message đã đi và không thể thu hồi.',
-  ro_c_d_crash2: '💥 Pod chết trước COMMIT. Postgres rollback transaction: order 42 chưa từng tồn tại.',
-  ro_c_ghost: 'Consumer xử lý OrderCreated(42) và gửi email cho khách về một order không tồn tại.',
-  ro_c_consume: 'Consumer đọc message {id} và gửi email xác nhận.',
-  ro_c_consume_inbox: 'Consumer chèn message id {id} vào processed_messages (1 dòng = lần đầu) và gửi email trong cùng transaction.',
-  ro_c_o_commit: 'Order và event được ghi trong <b>một local transaction</b>: hoặc cả hai dòng cùng tồn tại, hoặc không dòng nào. Chưa có network call nào.',
-  ro_c_o_poll: 'Relay poll các dòng chưa gửi. <code>FOR UPDATE SKIP LOCKED</code> cho phép nhiều instance relay chia việc mà không lấy trùng một dòng.',
-  ro_c_o_pub: 'Relay publish message 1 (outbox id đi kèm làm message id).',
-  ro_c_o_mark: 'Đã đánh dấu là đã gửi. Nếu relay chết trước dòng này, dòng đó vẫn chưa gửi và sẽ được publish lại — at-least-once.',
-  ro_c_o_begin: 'Cả hai dòng được chèn trong một transaction vẫn đang mở.',
-  ro_c_o_crash: '💥 App chết trước COMMIT. Postgres rollback cả hai dòng: không order, không event. Nhất quán — client nhận lỗi và có thể retry với idempotency key của mình.',
-  ro_c_o_nothing: 'Relay không tìm thấy dòng nào chưa gửi. Không có gì làm dở dang.',
-  ro_c_o_crashr: '💥 Relay chết sau khi publish nhưng trước <code>UPDATE … sent_at</code>. Transaction của nó rollback: dòng 1 vẫn chưa gửi và lock được nhả ra.',
-  ro_c_o_repoll: 'Relay khởi động lại và poll tiếp: dòng 1 vẫn chưa gửi.',
-  ro_c_o_repub: 'Message 1 được publish lần thứ hai. Topic giờ có hai bản — đây là at-least-once delivery.',
-  ro_c_dup_skip: 'Bản thứ 2 của message 1: <code>INSERT INTO processed_messages … ON CONFLICT DO NOTHING</code> ảnh hưởng 0 dòng, nên consumer bỏ qua. Bản trùng đã được hấp thụ.',
-  ro_c_dup_twice: 'Bản thứ 2 của message 1 được xử lý như message mới: thêm một email nữa. At-least-once mà không có idempotent consumer nghĩa là bị trùng.',
-  ro_o_ok: '✓ Nhất quán: order 42 tồn tại và đúng một email được gửi.',
-  ro_o_ok_dup: '✓ Broker giao message 1 hai lần (at-least-once); inbox biến nó thành đúng một effect.',
-  ro_o_none: '✓ Nhất quán: cả order lẫn event đều không tồn tại.',
-  ro_o_lost: '✗ Mất event: order 42 đã commit nhưng không có message nào được publish — downstream sẽ không bao giờ biết.',
-  ro_o_ghost: '✗ Event ma: email đã gửi cho order 42, một order không tồn tại.',
-  ro_o_dup: '✗ Effect bị trùng: khách nhận {n} email cho một order.'
+reg({
+  ro_goal: ['Save an order, publish an event. What if a crash hits between?', 'Lưu order, publish event. Nếu crash xen giữa thì sao?'],
+  ro_s1: ['Walk the dual write', 'Đi qua dual write'], ro_s2: ['Crash it', 'Cho nó crash'], ro_s3: ['Walk the outbox', 'Đi qua outbox'],
+  ro_s4: ['Crash the relay', 'Cho relay crash'], ro_s5: ['Add the inbox', 'Thêm inbox'],
+  ro_m_dual: ['Dual write', 'Dual write'], ro_m_outbox: ['Outbox + relay', 'Outbox + relay'],
+  ro_h_d1: ['Save the order ▸', 'Lưu order ▸'], ro_h_d2: ['Publish the event ▸', 'Publish event ▸'], ro_h_d3: ['Deliver it ▸', 'Giao tới consumer ▸'],
+  ro_h_o1: ['Save order + outbox row ▸', 'Lưu order + dòng outbox ▸'], ro_h_o2: ['Relay reads the outbox ▸', 'Relay đọc outbox ▸'],
+  ro_h_o3: ['Relay publishes ▸', 'Relay publish ▸'], ro_h_o4: ['Mark the row sent ▸', 'Đánh dấu đã gửi ▸'], ro_h_o5: ['Deliver it ▸', 'Giao tới consumer ▸'],
+  ro_a_inbox: ['Turn the inbox ON', 'BẬT inbox'],
+  ro_n_hop: ['click **{h}**', 'bấm **{h}**'],
+  ro_n_gap: ['click the blinking **⚡** to crash the app exactly there.', 'bấm **⚡** đang nhấp nháy để app crash đúng chỗ đó.'],
+  ro_n_gapc: ['click the red-ringed **⚡** next to "mark sent".', 'bấm **⚡** viền đỏ cạnh "mark sent".'],
+  ro_n_switch: ['click **Outbox + relay** to compare.', 'bấm **Outbox + relay** để so sánh.'],
+  ro_n_inbox: ['click **Turn the inbox ON**.', 'bấm **BẬT inbox**.'],
+  ro_n_again: ['click the same red-ringed **⚡** again.', 'bấm lại đúng **⚡** viền đỏ đó.'],
+  ro_n_more: ['Done. Try the other ⚡ points, or press Reset.', 'Xong. Thử các điểm ⚡ khác, hoặc bấm Đặt lại.'],
+  ro_app: ['App', 'App'], ro_db: ['Order DB', 'Order DB'], ro_relay: ['Relay', 'Relay'], ro_broker: ['Broker', 'Broker'], ro_cons: ['Consumer', 'Consumer'],
+  ro_orders: ['orders', 'orders'], ro_outbox: ['outbox', 'outbox'], ro_inbox: ['inbox', 'inbox'],
+  ro_unsent: ['unsent', 'chưa gửi'], ro_sent: ['sent ✓', 'đã gửi ✓'], ro_pending: ['pending…', 'chờ commit…'],
+  ro_emails: ['✉ emails: {n}', '✉ email: {n}'], ro_norelay: ['no relay', 'không relay'], ro_two: ['publish (2nd write)', 'publish (ghi lần 2)'], ro_marksent: ['mark sent', 'mark sent'],
+  ro_c_start: ['Order 42 must be saved **and** announced so an email goes out. Move it along.', 'Order 42 phải được lưu **và** thông báo để gửi email. Hãy đưa nó đi.'],
+  ro_c_d1: ['The app commits order 42 in its database.', 'App commit order 42 vào database của nó.'],
+  ro_c_d2: ['Then it publishes to the broker, a second system: a **dual write**.', 'Rồi nó publish lên broker, hệ thống thứ hai: đó là **dual write**.'],
+  ro_c_d3: ['The consumer reads the event → sends the email. The happy path works.', 'Consumer đọc event → gửi email. Đường thuận lợi chạy tốt.'],
+  ro_c_o1: ['One **transaction** writes the order and an **outbox** row: both or neither.', 'Một **transaction** ghi order và dòng **outbox**: cả hai hoặc không gì.'],
+  ro_c_o2: ['The **relay**, a separate worker, reads unsent outbox rows.', '**Relay**, một worker riêng, đọc các dòng outbox chưa gửi.'],
+  ro_c_o3: ['The relay publishes the event to the broker.', 'Relay publish event lên broker.'],
+  ro_c_o4: ['Only after publishing does the relay mark the row sent.', 'Chỉ sau khi publish, relay mới đánh dấu dòng đã gửi.'],
+  ro_c_o5: ['The consumer sends the email. Nothing lost, nothing invented.', 'Consumer gửi email. Không mất, không bịa.'],
+  ro_c_happy: ['✅ Happy path works. Now click a ⚡ to see what a crash does.', '✅ Đường thuận lợi chạy tốt. Giờ bấm ⚡ xem crash gây ra gì.'],
+  ro_x_d1: ['The app died after commit, before publishing → nobody remembers an event is owed.', 'App chết sau commit, trước khi publish → không ai nhớ còn nợ event.'],
+  ro_x_a0: ['Both rows are written inside a transaction that has not committed yet.', 'Cả hai dòng được ghi trong một transaction chưa commit.'],
+  ro_x_a: ['The app died before COMMIT → the database rolls both rows back.', 'App chết trước COMMIT → database rollback cả hai dòng.'],
+  ro_x_b: ['The relay is down, but the committed outbox row is still waiting.', 'Relay đang tắt, nhưng dòng outbox đã commit vẫn chờ.'],
+  ro_x_b2: ['The relay restarts and finds the unsent row.', 'Relay khởi động lại và thấy dòng chưa gửi.'],
+  ro_x_c: ['The relay died after publishing, before marking the row → still unsent.', 'Relay chết sau khi publish, trước khi đánh dấu → vẫn chưa gửi.'],
+  ro_x_c2: ['The relay restarts and reads the unsent row again.', 'Relay khởi động lại và đọc lại dòng chưa gửi.'],
+  ro_x_c3: ['It publishes again → two copies. This is **at-least-once** delivery.', 'Nó publish lần nữa → hai bản. Đây là giao **at-least-once**.'],
+  ro_x_c5: ['Copy 1 arrives → the consumer emails the customer.', 'Bản 1 đến → consumer gửi email cho khách.'],
+  ro_x_c6a: ['Copy 2 arrives. The **inbox** already holds this id → skipped.', 'Bản 2 đến. **Inbox** đã có id này → bỏ qua.'],
+  ro_x_c6b: ['Copy 2 arrives. Nothing remembers copy 1 → a second email.', 'Bản 2 đến. Không gì nhớ bản 1 → thêm một email.'],
+  ro_o_lost: ['❌ Lost event: order saved, no email ever. Concept: dual write.', '❌ Mất event: order đã lưu, không bao giờ có email. Khái niệm: dual write.'],
+  ro_o_none: ['✅ Consistent: no order, no event. Concept: one local transaction.', '✅ Nhất quán: không order, không event. Khái niệm: một local transaction.'],
+  ro_o_wait: ['✅ The event waited, then one email went out. Concept: transactional outbox.', '✅ Event đã chờ, rồi một email được gửi. Khái niệm: transactional outbox.'],
+  ro_o_dup: ['❌ Two emails. Concept: at-least-once needs an idempotent consumer.', '❌ Hai email. Khái niệm: at-least-once cần consumer idempotent.'],
+  ro_o_inbox: ['✅ Delivered twice, one effect. Concept: inbox (idempotent consumer).', '✅ Giao hai lần, một effect. Khái niệm: inbox (consumer idempotent).'],
+  ro_q: ['A crash hits at this ⚡. What will be true afterwards?', 'Crash xảy ra tại ⚡ này. Sau đó điều gì đúng?'],
+  ro_q_lost: ['Order saved, event lost', 'Order đã lưu, event mất'], ro_q_ok: ['Consistent, at most one email', 'Nhất quán, tối đa một email'], ro_q_dup: ['Two emails', 'Hai email'],
+  ro_w_lost: ['The crash fell between two separate writes. Nothing remembers the event.', 'Crash rơi giữa hai lần ghi tách biệt. Không gì nhớ event.'],
+  ro_w_none: ['Both rows were in one transaction, so both rolled back.', 'Cả hai dòng nằm trong một transaction nên cùng rollback.'],
+  ro_w_wait: ['The event waits in the outbox until the relay returns.', 'Event chờ trong outbox tới khi relay quay lại.'],
+  ro_w_dup: ['Published but never marked sent, so it gets published again.', 'Đã publish nhưng chưa đánh dấu, nên bị publish lại.'],
+  ro_w_inbox: ['Delivered twice, but the inbox remembers the id: one email.', 'Giao hai lần, nhưng inbox nhớ id: một email.'],
+  ro_d_app: ['**App**: saves the order, then must tell other services.', '**App**: lưu order, rồi phải báo service khác.'],
+  ro_d_db: ['**Order DB**: the source of truth for orders.', '**Order DB**: nguồn sự thật của order.'],
+  ro_d_orders: ['**orders**: the business table.', '**orders**: bảng nghiệp vụ.'],
+  ro_d_outbox: ['**Outbox**: a table of events waiting to be published.', '**Outbox**: bảng chứa event chờ publish.'],
+  ro_d_relay: ['**Relay**: publishes unsent outbox rows, then marks them.', '**Relay**: publish dòng chưa gửi, rồi đánh dấu.'],
+  ro_d_broker: ['**Broker**: holds events until consumers read them.', '**Broker**: giữ event tới khi consumer đọc.'],
+  ro_d_cons: ['**Consumer**: reads events and sends the email.', '**Consumer**: đọc event và gửi email.'],
+  ro_d_inbox: ['**Inbox**: ids already handled. A repeat is skipped.', '**Inbox**: id đã xử lý. Id lặp bị bỏ qua.'],
+  ro_d_dual: ['**Dual write**: two systems, no shared transaction.', '**Dual write**: hai hệ thống, không chung transaction.'],
+  ro_d_marksent: ['**Mark sent**: records that the row was published.', '**Mark sent**: ghi nhận dòng đã publish.'],
+  ro_d_gap: ['Crash point', 'Điểm crash']
 })
 
 VIZ['rel-outbox'] = function(el){
-  const CRASH = { dual: ['none', 'afterCommit', 'afterPublish'], outbox: ['none', 'beforeCommit', 'relay'] }
-  let mode = 'dual', crash = 'none', inbox = false, S, steps, idx
-  const SQL = {
-    dCommit: 'BEGIN;\nINSERT INTO orders (id) VALUES (42);\nCOMMIT;',
-    dBegin: 'BEGIN;\nINSERT INTO orders (id) VALUES (42);',
-    dPub: 'kafka.send("orders", "42", "d42|OrderCreated")',
-    oTx: "BEGIN;\nINSERT INTO orders (id) VALUES (42);\nINSERT INTO outbox (id, aggregate_id, type)\n  VALUES (1, '42', 'OrderCreated');",
-    poll: 'SELECT id, aggregate_id FROM outbox\nWHERE sent_at IS NULL ORDER BY id\nLIMIT 50 FOR UPDATE SKIP LOCKED;',
-    oPub: 'kafka.send("orders", "42", "1|OrderCreated")',
-    mark: 'UPDATE outbox SET sent_at = now() WHERE id = 1;\nCOMMIT;',
-    cons: id => inbox
-      ? `BEGIN;\nINSERT INTO processed_messages (consumer, message_id)\n  VALUES ('notifier', '${id}') ON CONFLICT DO NOTHING;\nINSERT INTO notifications (order_id) VALUES ('42');\nCOMMIT;`
-      : "INSERT INTO notifications (order_id) VALUES ('42');"
+  const K = mkKit(el)
+  // geometry: wide (left → right) and phone (top → bottom)
+  const GW = {
+    vb: '0 -30 680 275', cls: '',
+    app: [10, 70, 90, 70], db: [150, 30, 150], relay: [350, 70, 80, 70], broker: [470, 70, 90, 70], cons: [590, 40, 80, 130],
+    arrAD: 'M100,105 L148,105', arrDR: 'M300,105 L348,105', arrRB: 'M430,105 L468,105', arrBC: 'M560,105 L588,105',
+    mark: 'M390,140 C390,215 260,215 260,182', markT: [325, 232],
+    dual: 'M55,70 C55,-35 515,-35 515,68', dualT: [285, 10],
+    gaps: { d1: [83, 30], a: [124, 105], b: [324, 105], c: [325, 201] },
+    tok: { app: [92, 70], db: [292, 62], relay: [424, 70], broker: [554, 70], cons: [630, 160], arc: [285, -10] }
   }
-  function build(){
-    const L = []
-    const s = (who, sql, cap, go) => L.push({ who: who, sql: sql, cap: cap, go: go || function(){} })
-    const consume = function(){
-      const m = S.topic[S.offset++]
-      if (!m) return
-      if (inbox) { if (S.processed.indexOf(m.id) >= 0) return; S.processed.push(m.id) }
-      S.emails.push(m.order)
+  const GN = {
+    vb: '0 0 340 535', cls: ' narrow',
+    app: [120, 4, 100, 50], db: [90, 82, 160], relay: [120, 262, 100, 50], broker: [120, 342, 100, 64], cons: [105, 436, 130, 94],
+    arrAD: 'M170,54 L170,80', arrDR: 'M170,232 L170,260', arrRB: 'M170,312 L170,340', arrBC: 'M170,406 L170,434',
+    mark: 'M220,287 C312,287 312,195 252,195', markT: [292, 308],
+    dual: 'M120,28 C15,28 15,374 118,374', dualT: [62, 240],
+    gaps: { d1: [78, 49], a: [170, 67], b: [170, 246], c: [285, 242] },
+    tok: { app: [218, 8], db: [248, 90], relay: [218, 266], broker: [218, 346], cons: [233, 440], arc: [38, 200] }
+  }
+  let G = GW
+  let mode = 'dual', inbox = false, S, running = false, timer = null, walkN = 0, gapsOn = false
+  let M = {}
+
+  function script(md, gap, ib){
+    const ev = function(h, cap, pts, fx){ return { h: h, cap: cap, pts: pts, fx: fx || {} } }
+    if (md === 'dual') {
+      const l = [ev('ro_h_d1', 'ro_c_d1', ['db'], { order: 'ok' })]
+      if (gap === 'd1') { l.push(ev(null, 'ro_x_d1', [], { crash: 'app', out: 'ro_o_lost', bad: true })); return l }
+      l.push(ev('ro_h_d2', 'ro_c_d2', ['app', 'arc', 'broker'], { msgs: 1 }), ev('ro_h_d3', 'ro_c_d3', ['cons'], { emails: 1 }))
+      return l
     }
-    const consumeStep = function(id){ s('consumer', SQL.cons(id), inbox ? t('ro_c_consume_inbox', { id: id }) : t('ro_c_consume', { id: id }), consume) }
-    if (mode === 'dual') {
-      if (crash === 'afterPublish') {
-        s('app', SQL.dBegin, t('ro_c_d_begin'), () => { S.orders.push({ id: 42, committed: false }) })
-        s('app', SQL.dPub, t('ro_c_d_pub2'), () => S.topic.push({ id: 'd42', order: 42 }))
-        s('crash', null, t('ro_c_d_crash2'), () => { S.orders = [] })
-        s('consumer', SQL.cons('d42'), t('ro_c_ghost'), consume)
-      } else {
-        s('app', SQL.dCommit, t('ro_c_d_commit'), () => S.orders.push({ id: 42, committed: true }))
-        if (crash === 'afterCommit') s('crash', null, t('ro_c_d_crash1'))
-        else { s('app', SQL.dPub, t('ro_c_d_pub'), () => S.topic.push({ id: 'd42', order: 42 })); consumeStep('d42') }
-      }
+    if (gap === 'a') return [ev(null, 'ro_x_a0', ['db'], { order: 'pend', box: 'pend' }), ev(null, 'ro_x_a', ['app'], { crash: 'app', rollback: true, out: 'ro_o_none' })]
+    const l = [ev('ro_h_o1', 'ro_c_o1', ['db'], { order: 'ok', box: 'unsent' })]
+    if (gap === 'b') l.push(ev(null, 'ro_x_b', [], { crash: 'relay' }), ev(null, 'ro_x_b2', ['relay'], { uncrash: true }))
+    l.push(ev('ro_h_o2', 'ro_c_o2', ['relay']), ev('ro_h_o3', 'ro_c_o3', ['broker'], { msgs: 1 }))
+    if (gap === 'c') l.push(ev(null, 'ro_x_c', ['relay'], { crash: 'relay' }), ev(null, 'ro_x_c2', ['db', 'relay'], { uncrash: true }),
+      ev(null, 'ro_x_c3', ['broker'], { msgs: 2 }))
+    l.push(ev('ro_h_o4', 'ro_c_o4', ['db'], { box: 'sent' }))
+    if (gap === 'c') l.push(ev(null, 'ro_x_c5', ['cons'], { emails: 1, inbox: 1 }),
+      ib ? ev(null, 'ro_x_c6a', ['broker', 'cons'], { out: 'ro_o_inbox' }) : ev(null, 'ro_x_c6b', ['broker', 'cons'], { emails: 2, out: 'ro_o_dup', bad: true }))
+    else l.push(ev('ro_h_o5', 'ro_c_o5', ['cons'], { emails: 1, inbox: 1, out: gap === 'b' ? 'ro_o_wait' : null }))
+    return l
+  }
+  function fresh(){ S = { order: null, box: null, msgs: 0, emails: 0, inbox: 0, crash: null, tok: 'app' } }
+
+  const body = KCSS + `<style>
+.ro-svg{display:block;width:100%;max-width:760px;margin:0 auto;overflow:visible}
+.ro-svg.narrow{max-width:360px}
+.ro-svg text{font-family:inherit}
+.ro-gap{cursor:pointer;animation:ro-glow 1.4s ease-in-out infinite;outline:none}
+.ro-gap.hot circle{stroke:var(--red);stroke-width:4}
+.ro-gap:focus-visible circle{stroke:var(--accent);stroke-width:4}
+@keyframes ro-glow{0%,100%{opacity:1}50%{opacity:.5}}
+.ro-tk{transition:transform .45s ease-in-out;pointer-events:none}
+.ro-def{cursor:help}
+@media (prefers-reduced-motion:reduce){.ro-gap{animation:none}.ro-tk{transition:none}}
+</style>
+<div class="rx-seg"><button type="button" class="viz-btn" data-act="mode" data-val="dual">${t('ro_m_dual')}</button><button type="button" class="viz-btn" data-act="mode" data-val="outbox">${t('ro_m_outbox')}</button></div>
+<div class="ro-wrap"></div>` + footH()
+  el.innerHTML = vzShell(`<span class="rx-goal">${t('ro_goal')}</span>`, body)
+  const q = function(s){ return el.querySelector(s) }
+
+  function node(r, def, label, extra){
+    const x = r[0], y = r[1], w = r[2], h = r[3]
+    const crashed = S.crash && ((S.crash === 'app' && def === 'ro_d_app') || (S.crash === 'relay' && def === 'ro_d_relay'))
+    return `<g class="ro-def" data-def="${def}" role="button" tabindex="0"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="var(${crashed ? '--red-bg' : '--bg2'})" stroke="var(${crashed ? '--red' : '--border2'})" stroke-width="${crashed ? 3 : 2}"/>
+      <text x="${x + w / 2}" y="${y + 20}" text-anchor="middle" font-size="13" font-weight="800" fill="var(--text)">${label}</text>${crashed ? `<text x="${x + w / 2}" y="${y + 43}" text-anchor="middle" font-size="20">💥</text>` : ''}${extra || ''}</g>`
+  }
+  function dynSVG(){
+    const o = mode === 'outbox'
+    const dx = G.db[0], dy = G.db[1], dw = G.db[2]
+    const orders = S.order === 'ok' ? '#42 ✓' : S.order === 'pend' ? '#42 · ' + t('ro_pending') : '—'
+    let g = `<rect x="${dx}" y="${dy}" width="${dw}" height="${o ? 150 : 90}" rx="12" fill="var(--bg2)" stroke="var(--border2)" stroke-width="2"/>
+      <text x="${dx + dw / 2}" y="${dy + 20}" text-anchor="middle" font-size="13" font-weight="800" fill="var(--text)" class="ro-def" data-def="ro_d_db">🗄 ${t('ro_db')}</text>
+      <g class="ro-def" data-def="ro_d_orders" role="button" tabindex="0"><rect x="${dx + 12}" y="${dy + 28}" width="${dw - 24}" height="46" rx="8" fill="var(--bg)" stroke="var(--border2)" ${S.order === 'pend' ? 'stroke-dasharray="4 3"' : ''}/>
+      <text x="${dx + 20}" y="${dy + 46}" font-size="11" font-weight="700" fill="var(--muted)">${t('ro_orders')}</text><text x="${dx + 20}" y="${dy + 64}" font-size="12" font-weight="800" fill="var(--text)">${orders}</text></g>`
+    if (o) {
+      const ob = S.box ? 'msg 1 · ' + t(S.box === 'unsent' ? 'ro_unsent' : S.box === 'sent' ? 'ro_sent' : 'ro_pending') : '—'
+      g += `<g class="ro-def" data-def="ro_d_outbox" role="button" tabindex="0"><rect x="${dx + 12}" y="${dy + 82}" width="${dw - 24}" height="56" rx="8" fill="var(--accent-bg)" stroke="var(--accent)" stroke-width="1.5" ${S.box === 'pend' ? 'stroke-dasharray="4 3"' : ''}/>
+        <text x="${dx + 20}" y="${dy + 102}" font-size="11" font-weight="700" fill="var(--accent)">${t('ro_outbox')}</text><text x="${dx + 20}" y="${dy + 124}" font-size="11.5" font-weight="800" fill="var(--text)">${ob}</text></g>`
+      g += node(G.relay, 'ro_d_relay', t('ro_relay'))
     } else {
-      if (crash === 'beforeCommit') {
-        s('app', SQL.oTx, t('ro_c_o_begin'), () => { S.orders.push({ id: 42, committed: false }); S.outbox.push({ id: 1, sent: false, committed: false }) })
-        s('crash', null, t('ro_c_o_crash'), () => { S.orders = []; S.outbox = [] })
-        s('relay', SQL.poll + '\n-- 0 rows', t('ro_c_o_nothing'))
-      } else {
-        s('app', SQL.oTx + '\nCOMMIT;', t('ro_c_o_commit'), () => { S.orders.push({ id: 42, committed: true }); S.outbox.push({ id: 1, sent: false, committed: true }) })
-        s('relay', SQL.poll + '\n-- 1 row: id = 1', t('ro_c_o_poll'))
-        s('relay', SQL.oPub, t('ro_c_o_pub'), () => S.topic.push({ id: '1', order: 42 }))
-        if (crash === 'relay') {
-          s('crash', null, t('ro_c_o_crashr'))
-          s('relay', SQL.poll + '\n-- 1 row: id = 1 (again)', t('ro_c_o_repoll'))
-          s('relay', SQL.oPub, t('ro_c_o_repub'), () => S.topic.push({ id: '1', order: 42 }))
-        }
-        s('relay', SQL.mark, t('ro_c_o_mark'), () => { S.outbox.forEach(r => { r.sent = true }) })
-        consumeStep('1')
-        if (crash === 'relay') s('consumer', SQL.cons('1') + (inbox ? '\n-- 0 rows inserted → skip' : ''), inbox ? t('ro_c_dup_skip') : t('ro_c_dup_twice'), consume)
-      }
+      const r = G.relay
+      g += `<rect x="${r[0]}" y="${r[1]}" width="${r[2]}" height="${r[3]}" rx="12" fill="none" stroke="var(--border2)" stroke-dasharray="5 4"/><text x="${r[0] + r[2] / 2}" y="${r[1] + r[3] / 2 + 4}" text-anchor="middle" font-size="11" fill="var(--hint)">${t('ro_norelay')}</text>`
     }
-    return L
-  }
-  function reset(){ S = { orders: [], outbox: [], topic: [], offset: 0, processed: [], emails: [] }; steps = build(); idx = 0 }
-  function outcome(){
-    if (idx < steps.length) return ''
-    const has = S.orders.some(o => o.committed)
-    if (S.emails.length > 1) return relBanner(false, t('ro_o_dup', { n: S.emails.length }))
-    if (!has && S.emails.length) return relBanner(false, t('ro_o_ghost'))
-    if (has && !S.topic.length) return relBanner(false, t('ro_o_lost'))
-    if (!has) return relBanner(true, t('ro_o_none'))
-    return relBanner(true, S.topic.length > 1 ? t('ro_o_ok_dup') : t('ro_o_ok'))
-  }
-  const list = (items, fn) => items.length ? items.map(fn).join('') : `<div style="font-size:12px;color:var(--muted)">${t('ro_empty')}</div>`
-  const line = s => `<div style="font-size:12px;margin:2px 0">${s}</div>`
-  function render(caption){
-    const q = s => el.querySelector(s)
-    q('.ro-tools').innerHTML =
-      relRow(relBtn('mode', 'dual', t('ro_m_dual'), mode === 'dual') + relBtn('mode', 'outbox', t('ro_m_outbox'), mode === 'outbox')) +
-      relRow(CRASH[mode].map(k => relBtn('crash', k, t('ro_k_' + k), crash === k, k === 'none' ? '' : 'bad')).join('')) +
-      relRow(relBtn('inbox', undefined, `${t('ro_inbox')}: ${inbox ? t('ro_on') : t('ro_off')}`, inbox))
-    const db = `<div style="font-size:11px;font-weight:700;margin-top:2px">${t('ro_orders')}</div>` +
-      list(S.orders, o => line(`#${o.id} ${o.committed ? '' : '<i>(' + t('ro_uncommitted') + ')</i>'}`)) +
-      `<div style="font-size:11px;font-weight:700;margin-top:6px">${t('ro_outbox')}</div>` +
-      (mode === 'dual' ? `<div style="font-size:12px;color:var(--muted)">${t('ro_na')}</div>`
-        : list(S.outbox, r => line(`id ${r.id} · OrderCreated(42) · <b>${r.sent ? t('ro_sent') : t('ro_unsent')}</b>${r.committed ? '' : ' <i>(' + t('ro_uncommitted') + ')</i>'}`)))
-    const topic = list(S.topic, (m, i) => line(`offset ${i}: <code>${m.id}|OrderCreated(42)</code>${i < S.offset ? ' ✓' : ''}`))
-    const cons = `<div style="font-size:11px;font-weight:700">${t('ro_processed')}</div>` +
-      (inbox ? list(S.processed, id => line(`<code>notifier / ${id}</code>`)) : `<div style="font-size:12px;color:var(--muted)">${t('ro_off')}</div>`) +
-      `<div style="font-size:11px;font-weight:700;margin-top:6px">${t('ro_emails')}: ${S.emails.length}</div>` +
-      list(S.emails, o => line(`✉ order #${o}`))
-    q('.ro-panels').innerHTML = relBox(t('ro_db'), db) + relBox(t('ro_broker'), topic) + relBox(t('ro_consumer'), cons)
-    const who = { app: t('ro_a_app'), relay: t('ro_a_relay'), consumer: t('ro_a_consumer'), crash: '💥' }
-    q('.ro-log').innerHTML = relBox(`${t('ro_steps')} · ${t('ro_step', { i: idx, n: steps.length })}`,
-      steps.slice(0, idx).map((s, i) => `<div style="border:${i === idx - 1 ? 2 : 1}px solid var(${i === idx - 1 ? '--accent' : '--border'});border-radius:6px;padding:4px 6px;margin:4px 0;background:var(--bg)"><b style="font-size:12px">${i + 1}. ${who[s.who]}</b>${s.sql ? relCode(s.sql) : ''}</div>`).join('') || '—')
-    q('.ro-out').innerHTML = outcome()
-    const st = el.querySelector('[data-vz="step"]'); if (st) st.disabled = idx >= steps.length
-    vzCaption(el, caption)
-  }
-  function step(){
-    if (idx >= steps.length) return false
-    const s = steps[idx++]
-    s.go(); render(s.cap)
-    return idx < steps.length
-  }
-  const body = `<div class="ro-tools"></div>
-    <div class="ro-panels" style="display:flex;flex-wrap:wrap;gap:8px"></div>
-    <div class="ro-log" style="display:flex;margin-top:8px"></div>
-    <div class="ro-out"></div>
-    ${vzControls({ play: true, step: true, speed: true })}`
-  el.innerHTML = vzShell(t('ro_title'), body, t('ro_try'), t('ro_expect'))
-  reset()
-  const P = relPlayer(el, step, 1800)
-  el.onclick = function(e){
-    const b = e.target.closest('button'); if (!b) return
-    const vz = b.getAttribute('data-vz'), sp = b.getAttribute('data-speed'), act = b.getAttribute('data-act'), val = b.getAttribute('data-val')
-    if (vz === 'play') { if (idx >= steps.length) reset(); return P.toggle() }
-    if (vz === 'step') { P.stop(); return step() }
-    if (vz === 'reset') { P.stop(); reset(); return render(t('ro_c_start')) }
-    if (sp) return P.setSpeed(sp)
-    if (act === 'mode' || act === 'crash' || act === 'inbox') {
-      P.stop()
-      if (act === 'mode') { mode = val; crash = 'none' } else if (act === 'crash') crash = val; else inbox = !inbox
-      reset()
-      return render(t('ro_c_mode', { m: t('ro_m_' + mode), k: t('ro_k_' + crash) }) + (act === 'inbox' ? ` ${t('ro_inbox')}: <b>${inbox ? t('ro_on') : t('ro_off')}</b>.` : ''))
+    g += node(G.app, 'ro_d_app', t('ro_app'))
+    const b = G.broker
+    let sq = ''
+    for (let i = 0; i < S.msgs; i++) { const sx = b[0] + b[2] / 2 - S.msgs * 13 + i * 26 + 2; sq += `<rect x="${sx}" y="${b[1] + 32}" width="22" height="22" rx="5" fill="var(--blue)"/><text x="${sx + 11}" y="${b[1] + 47}" text-anchor="middle" font-size="11" font-weight="800" fill="#fff">1</text>` }
+    g += node(b, 'ro_d_broker', t('ro_broker'), sq)
+    const c = G.cons, cx = c[0] + c[2] / 2, withIn = inbox && o, ey = c[1] + (withIn ? 41 : c[3] / 2 + 12)
+    let ct = `<text x="${cx}" y="${ey}" text-anchor="middle" font-size="12" font-weight="800" fill="${S.emails > 1 ? 'var(--red)' : 'var(--text)'}">${t('ro_emails', { n: S.emails })}</text>`
+    if (withIn) {
+      const iy = c[1] + c[3] - 44
+      ct += `<g class="ro-def" data-def="ro_d_inbox" role="button" tabindex="0"><rect x="${cx - 33}" y="${iy}" width="66" height="36" rx="6" fill="var(--green-bg)" stroke="var(--green)" stroke-width="1.5"/><text x="${cx}" y="${iy + 15}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--green)">${t('ro_inbox')}</text><text x="${cx}" y="${iy + 29}" text-anchor="middle" font-size="11" font-weight="800" fill="var(--text)">${S.inbox ? 'id 1' : '—'}</text></g>`
     }
+    g += node(c, 'ro_d_cons', t('ro_cons'), ct)
+    return g
   }
-  render(t('ro_c_start'))
+  function staticSVG(){
+    const o = mode === 'outbox'
+    const arr = function(d){ return `<path d="${d}" fill="none" stroke="var(--muted)" stroke-width="2" marker-end="url(#ro-ar)"/>` }
+    const label = function(p, key, text){ return `<text x="${p[0]}" y="${p[1]}" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--muted)" class="ro-def" data-def="${key}">${text}</text>` }
+    let g = `<defs><marker id="ro-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--muted)"/></marker></defs>`
+    g += arr(G.arrAD) + arr(G.arrBC)
+    if (o) g += arr(G.arrDR) + arr(G.arrRB) + arr(G.mark) + label(G.markT, 'ro_d_marksent', t('ro_marksent'))
+    else g += arr(G.dual) + (G === GN
+      ? `<text transform="translate(24,200) rotate(-90)" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--muted)" class="ro-def" data-def="ro_d_dual">${t('ro_two')}</text>`
+      : label(G.dualT, 'ro_d_dual', t('ro_two')))
+    return g
+  }
+  function gapSVG(){
+    if (!gapsOn || running) return ''
+    const list = mode === 'dual' ? ['d1'] : ['a', 'b', 'c']
+    const hotC = mode === 'outbox' && (!M.relayCrashed || (inbox && !M.inboxRan))
+    return list.map(function(k){
+      const p = G.gaps[k]
+      return `<g class="ro-gap${(hotC && k === 'c') || k === 'd1' ? ' hot' : ''}" data-gap="${k}" role="button" tabindex="0" aria-label="${t('ro_d_gap')} ${k}"><circle cx="${p[0]}" cy="${p[1]}" r="17" fill="var(--amber-bg)" stroke="var(--amber)" stroke-width="2"/><text x="${p[0]}" y="${p[1] + 6}" text-anchor="middle" font-size="16">⚡</text></g>`
+    }).join('')
+  }
+  function draw(){
+    G = K.narrow() ? GN : GW
+    const p = G.tok[S.tok]
+    q('.ro-wrap').innerHTML = `<svg class="ro-svg${G.cls}" viewBox="${G.vb}" role="group" aria-label="${vzEsc(t('ro_goal'))}">${staticSVG()}<g class="ro-dyn">${dynSVG()}</g><g class="ro-gaps">${gapSVG()}</g>
+      <g class="ro-tk" style="transform:translate(${p[0]}px,${p[1]}px)"><circle r="12" fill="var(--accent)" stroke="var(--bg2)" stroke-width="2"/><text y="4" text-anchor="middle" font-size="11" font-weight="800" fill="#fff">42</text></g></svg>`
+    const g = q('.ro-gaps'); if (g) g.__h = gapSVG()
+  }
+  function redrawDyn(){
+    const d = q('.ro-dyn'); if (d) d.innerHTML = dynSVG()
+    K.put('.ro-gaps', gapSVG())
+  }
+  function moveTok(pts){
+    pts.forEach(function(name, i){
+      setTimeout(function(){ const k = q('.ro-tk'), p = G.tok[name]; if (k && k.style) k.style.transform = `translate(${p[0]}px,${p[1]}px)` }, i * 380)
+    })
+    if (pts.length) S.tok = pts[pts.length - 1]
+  }
+  function applyEv(e){
+    const f = e.fx
+    if (f.order) S.order = f.order
+    if (f.box) S.box = f.box
+    if (f.msgs) S.msgs = f.msgs
+    if (f.emails) S.emails = f.emails
+    if (f.inbox) S.inbox = f.inbox
+    if (f.crash) S.crash = f.crash
+    if (f.uncrash) S.crash = null
+    if (f.rollback) { S.order = null; S.box = null }
+    moveTok(e.pts)
+    redrawDyn(); vzCaption(el, t(e.cap))
+  }
+  function stop(){ if (timer) { clearInterval(timer); timer = null } running = false }
+  function nextHop(){ const l = script(mode, null, inbox); return walkN < l.length ? l[walkN] : null }
+  function refresh(){
+    const idx = !M.dualWalked ? 0 : !M.dualCrashed ? 1 : !M.outWalked ? 2 : !M.relayCrashed ? 3 : !M.inboxRan ? 4 : 5
+    vzSteps(el, ['ro_s1', 'ro_s2', 'ro_s3', 'ro_s4', 'ro_s5'].map(function(k){ return t(k) }), idx)
+    let acts = '', nx, prim = '__none__'
+    const hop = !running && !K.pend && !gapsOn ? nextHop() : null
+    if (running) nx = t('rx_watch')
+    else if (K.pend) nx = t('rx_pick')
+    else if (hop) { acts = `<button type="button" class="viz-btn" data-act="hop">${t(hop.h)}</button>`; nx = t('ro_n_hop', { h: t(hop.h) }); prim = '[data-act="hop"]' }
+    else if (mode === 'dual' && !M.dualCrashed) nx = t('ro_n_gap')
+    else if (mode === 'dual' && !M.relayCrashed) { nx = t('ro_n_switch'); prim = '[data-val="outbox"]' }
+    else if (mode === 'dual') nx = t('ro_n_more')
+    else if (!M.relayCrashed) nx = t('ro_n_gapc')
+    else if (!M.inboxRan && !inbox) { acts = `<button type="button" class="viz-btn" data-act="inbox">${t('ro_a_inbox')}</button>`; nx = t('ro_n_inbox'); prim = '[data-act="inbox"]' }
+    else if (!M.inboxRan) nx = t('ro_n_again')
+    else nx = t('ro_n_more')
+    K.put('.rx-acts', acts)
+    K.next(nx)
+    el.querySelectorAll('[data-act="mode"]').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-val') === mode); b.disabled = running || !!K.pend })
+    vzPrimary(el, prim); K.score()
+    K.put('.ro-gaps', gapSVG())
+  }
+  function resetRun(){
+    stop(); K.pend = null; K.closeBub(); K.clear(); fresh(); walkN = 0
+    gapsOn = !!(mode === 'dual' ? M.dualWalked : M.outWalked)
+    draw(); vzCaption(el, t('ro_c_start')); refresh()
+  }
+  function hop(){
+    const h = nextHop(); if (!h || gapsOn) return
+    K.clear(); walkN++; applyEv(h)
+    if (!nextHop()) {
+      if (mode === 'dual') M.dualWalked = true; else M.outWalked = true
+      gapsOn = true; K.banner('ok', t('ro_c_happy'))
+    }
+    refresh()
+    if (mode === 'dual' && walkN === 2) K.intro('ro_d_dual')
+    if (mode === 'outbox' && walkN === 2) K.intro('ro_d_relay')
+  }
+  function runCrash(gap){
+    fresh(); walkN = 0; draw()
+    const list = script(mode, gap, inbox); let i = 0
+    running = true; refresh(); applyEv(list[i++])
+    timer = vzTick(el, function(){
+      if (i < list.length) { applyEv(list[i++]); return }
+      stop()
+      const f = list[list.length - 1].fx
+      K.banner(f.bad ? 'bad' : 'ok', t(f.out))
+      if (mode === 'dual') M.dualCrashed = true
+      else if (gap === 'c') { M.relayCrashed = true; if (inbox) M.inboxRan = true }
+      refresh()
+    }, 1400)
+  }
+  wire(el, K, function(tg){
+    const gp = tg.closest('[data-gap]')
+    if (gp) {
+      if (!gapsOn || running || K.pend) return
+      const gap = gp.getAttribute('data-gap')
+      const right = gap === 'd1' ? 'lost' : gap === 'c' && !inbox ? 'dup' : 'ok'
+      const why = gap === 'd1' ? 'ro_w_lost' : gap === 'a' ? 'ro_w_none' : gap === 'b' ? 'ro_w_wait' : inbox ? 'ro_w_inbox' : 'ro_w_dup'
+      fresh(); walkN = 0; draw(); K.clear()
+      K.ask({ q: t('ro_q'), right: right, why: t(why),
+        opts: [['lost', t('ro_q_lost')], ['ok', t('ro_q_ok')], ['dup', t('ro_q_dup')]], go: function(){ runCrash(gap) } })
+      refresh(); return
+    }
+    const b = tg.closest('button'); if (!b) return
+    if (b.getAttribute('data-vz') === 'reset') { M = {}; mode = 'dual'; inbox = false; return resetRun() }
+    const a = b.getAttribute('data-act')
+    if (running || K.pend) return
+    if (a === 'mode') { mode = b.getAttribute('data-val'); resetRun(); if (mode === 'outbox') K.intro('ro_d_outbox') }
+    else if (a === 'inbox') { inbox = true; resetRun(); K.intro('ro_d_inbox') }
+    else if (a === 'hop') hop()
+  })
+  fresh(); draw(); vzCaption(el, t('ro_c_start')); refresh()
+  vzAutoplay(el, [{ run: hop }, { run: hop }, { run: function(){ K.closeBub(); hop() } }],
+    { ms: 2200, reset: function(){ M = {}; mode = 'dual'; inbox = false; resetRun() }, onStop: function(){ K.closeBub(); refresh() } })
 }
 
 // =====================================================================
 // rel-saga
 // =====================================================================
-vzI18n({
-  rs_title: 'Saga — order → payment → inventory → shipping, with compensations',
-  rs_try: 'Choose <b>Fail: Shipping</b> and step through in Choreography, then in Orchestration. Watch the "What others can see" panel while the saga runs.',
-  rs_expect: 'Completed steps are undone in reverse order by compensations (release stock, refund, cancel) — and in between, other people already saw the charge and the reserved stock. Nothing is rolled back; it is corrected.',
-  rs_chor: 'Choreography (events)', rs_orch: 'Orchestration (commands)',
-  rs_f_none: 'No failure', rs_f: 'Fail: {svc}',
-  rs_order: 'Order', rs_payment: 'Payment', rs_inventory: 'Inventory', rs_shipping: 'Shipping', rs_orchestrator: 'Orchestrator', rs_bus: 'Event bus',
-  rs_msgs: 'Messages', rs_visible: 'What others can see right now (no isolation between steps)', rs_step: 'Step {i}/{n}',
-  rs_saga_state: 'Saga log: {s}',
-  rs_c_start: 'One business transaction spans four services, each with its own database. There is no global ROLLBACK: each step commits locally, and a failure is handled by running compensations. Press Step.',
-  rs_c_mode: '{m}, {f}. Press Step.',
-  rs_c_first: '<b>Order</b> saves order 42 as PENDING and publishes <code>OrderCreated</code> (via its outbox). Nobody coordinates: each service reacts to the events it subscribes to.',
-  rs_c_hear: '<b>{svc}</b> hears <code>{ev}</code>, commits its local step ({state}) and publishes <code>{out}</code>.',
-  rs_c_fail: '<b>{svc}</b> hears <code>{ev}</code> but its local step fails (FAILED). It publishes <code>{out}</code>; services that already committed must react to it.',
-  rs_c_comp: '<b>{svc}</b> hears <code>{ev}</code> and runs its <b>compensation</b> ({state}), then publishes <code>{out}</code>.',
-  rs_c_cancel: '<b>Order</b> hears <code>{ev}</code> and marks order 42 CANCELLED. The saga ended in a compensated state, not a rolled-back one.',
-  rs_c_confirm: '<b>Order</b> hears <code>ShipmentScheduled</code> and marks order 42 CONFIRMED. Saga complete.',
-  rs_o_first: 'The <b>orchestrator</b> records a new saga and tells Order to save order 42 as PENDING.',
-  rs_o_step: 'Orchestrator → <b>{svc}</b>: <code>{cmd}</code>. Its local transaction commits ({state}); the reply goes back and the orchestrator records the step.',
-  rs_o_fail: 'Orchestrator → <b>{svc}</b>: <code>{cmd}</code> — it fails (FAILED). The orchestrator knows exactly which steps completed and walks back through them in reverse.',
-  rs_o_comp: 'Orchestrator → <b>{svc}</b>: <code>{cmd}</code> (compensation → {state}). Compensations must be idempotent and retried until they succeed.',
-  rs_o_cancel: 'Orchestrator → <b>Order</b>: <code>RejectOrder</code> → CANCELLED. The saga ended compensated.',
-  rs_o_done: 'Orchestrator → <b>Order</b>: <code>ApproveOrder</code> → CONFIRMED. Saga complete.',
-  rs_v_none: 'Nothing has happened yet.',
-  rs_v_pending: 'The order page says "Pending" — a semantic lock: other actions on this order should wait.',
-  rs_v_charged: 'The customer\'s card already shows −€100 although the order is not confirmed.',
-  rs_v_refunded: 'The card shows −€100 and then a separate +€100 refund — a visible correction, not an undo.',
-  rs_v_reserved: 'Other shoppers see one item less in stock.',
-  rs_v_released: 'The item is back in stock — someone may have been told "sold out" in the meantime.',
-  rs_v_sched: 'The warehouse already sees a pick job.',
-  rs_v_confirmed: 'Order confirmed; all services agree.',
-  rs_v_cancelled: 'Order cancelled; every completed step has been compensated.',
-  rs_o_ok: '✓ Saga completed: order CONFIRMED.', rs_o_comp_done: '✓ Saga compensated: order CANCELLED and every step that had completed was undone by its compensation.'
-}, {
-  rs_title: 'Saga — order → payment → inventory → shipping, kèm compensation',
-  rs_try: 'Chọn <b>Lỗi: Shipping</b> và đi từng bước ở Choreography, rồi ở Orchestration. Theo dõi ô "Người khác đang thấy gì" trong lúc saga chạy.',
-  rs_expect: 'Các bước đã xong được hoàn tác theo thứ tự ngược bằng compensation (nhả hàng, hoàn tiền, huỷ đơn) — và trong lúc đó người khác đã thấy khoản charge và lượng hàng bị giữ. Không có gì được rollback; nó được sửa lại.',
-  rs_chor: 'Choreography (event)', rs_orch: 'Orchestration (command)',
-  rs_f_none: 'Không lỗi', rs_f: 'Lỗi: {svc}',
-  rs_order: 'Order', rs_payment: 'Payment', rs_inventory: 'Inventory', rs_shipping: 'Shipping', rs_orchestrator: 'Orchestrator', rs_bus: 'Event bus',
-  rs_msgs: 'Message', rs_visible: 'Người khác đang thấy gì (không có isolation giữa các bước)', rs_step: 'Bước {i}/{n}',
-  rs_saga_state: 'Saga log: {s}',
-  rs_c_start: 'Một giao dịch nghiệp vụ trải qua bốn service, mỗi service có database riêng. Không có ROLLBACK toàn cục: mỗi bước commit cục bộ, và lỗi được xử lý bằng cách chạy compensation. Bấm Bước.',
-  rs_c_mode: '{m}, {f}. Bấm Bước.',
-  rs_c_first: '<b>Order</b> lưu order 42 ở trạng thái PENDING và publish <code>OrderCreated</code> (qua outbox). Không ai điều phối: mỗi service tự phản ứng với event mà nó subscribe.',
-  rs_c_hear: '<b>{svc}</b> nhận <code>{ev}</code>, commit bước cục bộ của mình ({state}) và publish <code>{out}</code>.',
-  rs_c_fail: '<b>{svc}</b> nhận <code>{ev}</code> nhưng bước cục bộ thất bại (FAILED). Nó publish <code>{out}</code>; các service đã commit phải phản ứng với event này.',
-  rs_c_comp: '<b>{svc}</b> nhận <code>{ev}</code> và chạy <b>compensation</b> của mình ({state}), rồi publish <code>{out}</code>.',
-  rs_c_cancel: '<b>Order</b> nhận <code>{ev}</code> và đánh dấu order 42 là CANCELLED. Saga kết thúc ở trạng thái đã compensate, không phải đã rollback.',
-  rs_c_confirm: '<b>Order</b> nhận <code>ShipmentScheduled</code> và đánh dấu order 42 là CONFIRMED. Saga hoàn tất.',
-  rs_o_first: '<b>Orchestrator</b> ghi nhận một saga mới và bảo Order lưu order 42 ở trạng thái PENDING.',
-  rs_o_step: 'Orchestrator → <b>{svc}</b>: <code>{cmd}</code>. Local transaction commit ({state}); reply quay về và orchestrator ghi lại bước này.',
-  rs_o_fail: 'Orchestrator → <b>{svc}</b>: <code>{cmd}</code> — thất bại (FAILED). Orchestrator biết chính xác những bước nào đã xong và đi ngược lại từng bước.',
-  rs_o_comp: 'Orchestrator → <b>{svc}</b>: <code>{cmd}</code> (compensation → {state}). Compensation phải idempotent và được retry tới khi thành công.',
-  rs_o_cancel: 'Orchestrator → <b>Order</b>: <code>RejectOrder</code> → CANCELLED. Saga kết thúc ở trạng thái đã compensate.',
-  rs_o_done: 'Orchestrator → <b>Order</b>: <code>ApproveOrder</code> → CONFIRMED. Saga hoàn tất.',
-  rs_v_none: 'Chưa có gì xảy ra.',
-  rs_v_pending: 'Trang đơn hàng hiện "Đang xử lý" — một semantic lock: các thao tác khác trên đơn này nên chờ.',
-  rs_v_charged: 'Thẻ của khách đã hiện −€100 dù đơn chưa được xác nhận.',
-  rs_v_refunded: 'Thẻ hiện −€100 rồi một khoản hoàn +€100 riêng — một bút toán sửa mà ai cũng thấy, không phải undo.',
-  rs_v_reserved: 'Khách khác thấy tồn kho bớt đi một món.',
-  rs_v_released: 'Món hàng đã trở lại kho — trong lúc đó có thể ai đó đã được báo "hết hàng".',
-  rs_v_sched: 'Kho đã thấy một lệnh lấy hàng.',
-  rs_v_confirmed: 'Đơn đã xác nhận; mọi service đều khớp nhau.',
-  rs_v_cancelled: 'Đơn đã huỷ; mọi bước đã hoàn thành đều được compensate.',
-  rs_o_ok: '✓ Saga hoàn tất: order CONFIRMED.', rs_o_comp_done: '✓ Saga đã compensate: order CANCELLED và mọi bước đã hoàn thành đều được hoàn tác bằng compensation.'
+reg({
+  rs_goal: ['One order, four services. A failure means undoing earlier steps.', 'Một order, bốn service. Có lỗi thì phải hoàn tác các bước trước.'],
+  rs_s1: ['Place the order', 'Đặt order'], rs_s2: ['Fail a service', 'Làm một service lỗi'], rs_s3: ['Fail the undo too', 'Làm cả bước hoàn tác lỗi'],
+  rs_a_place: ['▶ Place the order', '▶ Đặt order'], rs_a_inv: ['💥 Break Inventory', '💥 Phá Inventory'], rs_a_ship: ['💥 Break Shipping', '💥 Phá Shipping'],
+  rs_a_flake: ['💥 Break it: the refund fails once', '💥 Phá thử: refund lỗi một lần'],
+  rs_n_place: ['click **▶ Place the order**.', 'bấm **▶ Đặt order**.'],
+  rs_n_fail: ['click **💥 Break Inventory** (or Shipping).', 'bấm **💥 Phá Inventory** (hoặc Shipping).'],
+  rs_n_flake: ['click **💥 Break it**: now the undo itself fails.', 'bấm **💥 Phá thử**: giờ chính bước hoàn tác bị lỗi.'],
+  rs_n_done: ['Done. Tap a step to learn it, or press Reset.', 'Xong. Chạm vào một bước để xem giải thích, hoặc bấm Đặt lại.'],
+  rs_order: ['Order', 'Order'], rs_pay: ['Payment', 'Payment'], rs_inv: ['Inventory', 'Inventory'], rs_ship: ['Shipping', 'Shipping'],
+  rs_do0: ['create order', 'tạo order'], rs_do1: ['charge €100', 'charge €100'], rs_do2: ['reserve stock', 'giữ hàng'], rs_do3: ['book courier', 'đặt shipper'],
+  rs_un0: ['cancel order', 'huỷ order'], rs_un1: ['refund €100', 'hoàn €100'], rs_un2: ['release stock', 'trả hàng'], rs_un3: ['cancel courier', 'huỷ shipper'],
+  rs_f2: ['out of stock', 'hết hàng'], rs_f3: ['courier down', 'shipper sập'],
+  rs_st_done: ['done ✓', 'xong ✓'], rs_st_fail: ['FAILED ✗', 'LỖI ✗'], rs_st_undone: ['undone ↩', 'đã hoàn tác ↩'], rs_st_retry: ['undo failed ⟳', 'hoàn tác lỗi ⟳'], rs_st_run: ['working…', 'đang chạy…'], rs_st_idle: ['waiting', 'đang chờ'],
+  rs_back: ['⇠ undo arrows run backwards', '⇠ mũi tên hoàn tác chạy ngược'],
+  rs_c_start: ['A **saga** runs one step per service. Send the order down the chain.', '**Saga** chạy mỗi service một bước. Gửi order dọc theo chuỗi.'],
+  rs_c_do: ['{s} commits its own **local transaction**: {a}.', '{s} commit **local transaction** của riêng nó: {a}.'],
+  rs_c_happy: ['All four local transactions committed → the order is complete.', 'Cả bốn local transaction đã commit → order hoàn tất.'],
+  rs_c_fail: ['{s} fails: {r}. Earlier steps already committed → no rollback is possible.', '{s} lỗi: {r}. Các bước trước đã commit → không rollback được.'],
+  rs_c_undo: ['{s} runs a **compensating action**: {a}. A new step that undoes the old one.', '{s} chạy **compensating action**: {a}. Bước mới hoàn tác bước cũ.'],
+  rs_c_flake: ['The {a} call failed → the saga keeps it and **retries**.', 'Lời gọi {a} lỗi → saga ghi nhớ và **retry**.'],
+  rs_c_retry: ['Retry worked: {s} undone once. The undo must be **idempotent** (safe to repeat).', 'Retry thành công: {s} được hoàn tác một lần. Bước undo phải **idempotent**.'],
+  rs_o_happy: ['✅ Order complete. Concept: a saga of local transactions.', '✅ Order hoàn tất. Khái niệm: saga gồm các local transaction.'],
+  rs_o_ok: ['✅ Consistent again. Concept: compensating actions, not rollback.', '✅ Nhất quán trở lại. Khái niệm: compensating action, không phải rollback.'],
+  rs_o_flake: ['✅ Still consistent. Concept: retried, idempotent compensation.', '✅ Vẫn nhất quán. Khái niệm: compensation idempotent được retry.'],
+  rs_q1: ['{s} fails after Payment charged €100. What happens to that money?', '{s} lỗi sau khi Payment đã charge €100. Số tiền đó ra sao?'],
+  rs_q1a: ['It stays charged', 'Vẫn bị trừ'], rs_q1b: ['A refund step returns it', 'Bước refund hoàn lại'], rs_q1c: ['The database rolls it back', 'Database tự rollback'],
+  rs_w1: ['Payment committed on its own. Only a new refund step can undo it.', 'Payment đã commit riêng. Chỉ bước refund mới hoàn tác được.'],
+  rs_q2: ['The refund call fails once. What should the saga do?', 'Lời gọi refund lỗi một lần. Saga nên làm gì?'],
+  rs_q2a: ['Give up', 'Bỏ cuộc'], rs_q2b: ['Retry it safely', 'Retry an toàn'], rs_q2c: ['Skip to cancel', 'Bỏ qua, huỷ luôn'],
+  rs_w2: ['A lost undo leaves money stuck, so retry until it succeeds.', 'Mất bước undo thì tiền kẹt, nên retry tới khi thành công.'],
+  rs_d_saga: ['**Saga**: local transactions in a chain, each with an undo.', '**Saga**: chuỗi local transaction, mỗi bước có undo.'],
+  rs_d_do: ['**Local transaction**: one service commits in its own database.', '**Local transaction**: một service commit vào database riêng.'],
+  rs_d_un: ['**Compensating action**: a new step that undoes a committed one.', '**Compensating action**: bước mới hoàn tác bước đã commit.'],
+  rs_d_idem: ['**Idempotent**: running it twice equals running it once.', '**Idempotent**: chạy hai lần cũng như một lần.']
 })
 
 VIZ['rel-saga'] = function(el){
-  const SVCS = ['order', 'payment', 'inventory', 'shipping']
-  const FWD = { payment: ['ChargePayment', 'CHARGED', 'PaymentCharged', 'PaymentFailed'],
-    inventory: ['ReserveStock', 'RESERVED', 'StockReserved', 'StockReservationFailed'],
-    shipping: ['ScheduleShipment', 'SCHEDULED', 'ShipmentScheduled', 'ShipmentFailed'] }
-  const COMP = { payment: ['RefundPayment', 'REFUNDED', 'PaymentRefunded'], inventory: ['ReleaseStock', 'RELEASED', 'StockReleased'] }
-  let mode = 'chor', fail = 'none', S, steps, idx
-  const nm = s => t('rs_' + s)
+  const K = mkKit(el)
+  const NAMES = ['rs_order', 'rs_pay', 'rs_inv', 'rs_ship']
+  const ACT = { 0: [['place', 'rs_a_place']], 1: [['inv', 'rs_a_inv'], ['ship', 'rs_a_ship']], 2: [['flake', 'rs_a_flake']] }
+  const NEXT = { 0: 'rs_n_place', 1: 'rs_n_fail', 2: 'rs_n_flake' }
+  let ph = 0, st, tok = 0, back = false, running = false, timer = null, lastFail = 2, gen = 0
+  function fresh(){ st = ['idle', 'idle', 'idle', 'idle']; tok = 0; back = false; gen++ }
 
-  function build(){
-    const L = []
-    const add = (svc, state, msg, kind, cap) => L.push({ svc: svc, state: state, msg: msg, kind: kind, cap: cap })
-    const chain = ['payment', 'inventory', 'shipping']
-    if (mode === 'orch') {
-      add('order', 'PENDING', 'CreateOrder', 'cmd', t('rs_o_first'))
-      for (let i = 0; i < chain.length; i++) {
-        const svc = chain[i], f = FWD[svc]
-        if (fail === svc) {
-          add(svc, 'FAILED', f[0], 'cmd', t('rs_o_fail', { svc: nm(svc), cmd: f[0] }))
-          for (let j = i - 1; j >= 0; j--) { const c = COMP[chain[j]]; add(chain[j], c[1], c[0], 'cmd', t('rs_o_comp', { svc: nm(chain[j]), cmd: c[0], state: c[1] })) }
-          add('order', 'CANCELLED', 'RejectOrder', 'cmd', t('rs_o_cancel'))
-          return L
-        }
-        add(svc, f[1], f[0], 'cmd', t('rs_o_step', { svc: nm(svc), cmd: f[0], state: f[1] }))
-      }
-      add('order', 'CONFIRMED', 'ApproveOrder', 'cmd', t('rs_o_done'))
-    } else {
-      add('order', 'PENDING', 'OrderCreated', 'ev', t('rs_c_first'))
-      let last = 'OrderCreated'
-      for (let i = 0; i < chain.length; i++) {
-        const svc = chain[i], f = FWD[svc]
-        if (fail === svc) {
-          add(svc, 'FAILED', f[3], 'ev', t('rs_c_fail', { svc: nm(svc), ev: last, out: f[3] }))
-          last = f[3]
-          for (let j = i - 1; j >= 0; j--) { const c = COMP[chain[j]]; add(chain[j], c[1], c[2], 'ev', t('rs_c_comp', { svc: nm(chain[j]), ev: last, state: c[1], out: c[2] })); last = c[2] }
-          add('order', 'CANCELLED', null, 'ev', t('rs_c_cancel', { ev: last }))
-          return L
-        }
-        add(svc, f[1], f[2], 'ev', t('rs_c_hear', { svc: nm(svc), ev: last, state: f[1], out: f[2] }))
-        last = f[2]
-      }
-      add('order', 'CONFIRMED', null, 'ev', t('rs_c_confirm'))
+  const body = KCSS + `<style>
+.rs-svg{display:block;width:100%;max-width:780px;margin:0 auto;overflow:visible}
+.rs-svg.narrow{max-width:340px}
+.rs-svg text{font-family:inherit}
+.rs-tk{transition:transform .55s ease-in-out;pointer-events:none}
+.rs-box{transition:fill .35s,stroke .35s}
+.rs-def{cursor:help}
+@media (prefers-reduced-motion:reduce){.rs-tk{transition:none}}
+</style>
+<div class="rx-seg">${chipH('rs_d_saga', 'saga')}${chipH('rs_d_do', '▶ local transaction')}${chipH('rs_d_un', '↩ compensation')}</div>
+<div class="rs-wrap"></div>` + footH()
+  el.innerHTML = vzShell(`<span class="rx-goal">${t('rs_goal')}</span>`, body)
+  const q = function(s){ return el.querySelector(s) }
+  const narrowPos = function(){ return K.narrow() }
+  const pos = function(i, n){ return n ? [20, 20 + i * 132, 250, 104] : [10 + i * 170, 40, 140, 112] }
+
+  function boxSVG(i, n){
+    const s = st[i], p = pos(i, n), x = p[0], y = p[1], w = p[2], h = p[3]
+    const fill = { done: '--green-bg', fail: '--red-bg', undone: '--amber-bg', run: '--accent-bg', retry: '--red-bg', idle: '--bg2' }[s]
+    const stroke = { done: '--green', fail: '--red', undone: '--amber', run: '--accent', retry: '--red', idle: '--border2' }[s]
+    const cx = x + w / 2
+    return `<rect class="rs-box" x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="var(${fill})" stroke="var(${stroke})" stroke-width="2.5"/>
+      <text x="${cx}" y="${y + 21}" text-anchor="middle" font-size="14" font-weight="800" fill="var(--text)">${t(NAMES[i])}</text>
+      <g class="rs-def" data-def="rs_d_do"><text x="${cx}" y="${y + 43}" text-anchor="middle" font-size="12" fill="var(--text)">▶ ${t('rs_do' + i)}</text></g>
+      <g class="rs-def" data-def="rs_d_un"><text x="${cx}" y="${y + 61}" text-anchor="middle" font-size="12" fill="var(--muted)"${s === 'undone' ? ' font-weight="800"' : ''}>↩ ${t('rs_un' + i)}</text></g>
+      <text x="${cx}" y="${y + 84}" text-anchor="middle" font-size="12" font-weight="800" fill="var(--text)">${t('rs_st_' + s)}</text>
+      ${s === 'fail' ? `<text x="${cx}" y="${y + 99}" text-anchor="middle" font-size="11" fill="var(--red)">${t('rs_f' + i)}</text>` : ''}`
+  }
+  function draw(){
+    const n = narrowPos()
+    let g = `<defs><marker id="rs-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--muted)"/></marker>
+      <marker id="rs-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--red)"/></marker></defs>`
+    for (let i = 0; i < 3; i++) {
+      const a = pos(i, n), b = pos(i + 1, n)
+      g += `<path d="${n ? `M${a[0] + a[2] / 2},${a[1] + a[3]} L${b[0] + b[2] / 2},${b[1] - 2}` : `M${a[0] + a[2]},${a[1] + 40} L${b[0] - 2},${b[1] + 40}`}" stroke="var(--muted)" stroke-width="2" marker-end="url(#rs-f)"/>`
     }
-    return L
+    for (let i = 3; i >= 1; i--) {
+      const a = pos(i, n), b = pos(i - 1, n)
+      const lit = st[i - 1] === 'undone' || st[i - 1] === 'retry'
+      const d = n ? `M${a[0] + a[2]},${a[1] + 40} C${a[0] + a[2] + 48},${a[1] + 40} ${b[0] + b[2] + 48},${b[1] + 70} ${b[0] + b[2] + 3},${b[1] + 70}`
+        : `M${a[0] + 40},${a[1] + a[3]} C${a[0] + 40},${a[1] + a[3] + 40} ${b[0] + b[2] - 40},${b[1] + b[3] + 40} ${b[0] + b[2] - 40},${b[1] + b[3] + 3}`
+      g += `<path d="${d}" fill="none" stroke="var(${lit ? '--red' : '--border2'})" stroke-width="${lit ? 3 : 2}" stroke-dasharray="6 4" marker-end="url(#${lit ? 'rs-b' : 'rs-f'})"/>`
+    }
+    for (let i = 0; i < 4; i++) g += boxSVG(i, n)
+    if (!n) g += `<text x="340" y="204" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--muted)">${t('rs_back')}</text>`
+    const p = pos(tok, n), tx = n ? p[0] + 4 : p[0] + p[2] / 2, ty = n ? p[1] + 4 : 22
+    g += `<g class="rs-tk" style="transform:translate(${tx}px,${ty}px)"><circle r="14" fill="var(${back ? '--red' : '--accent'})" stroke="var(--bg2)" stroke-width="2"/><text y="5" text-anchor="middle" font-size="13" font-weight="800" fill="#fff">${back ? '↩' : '42'}</text></g>`
+    const w = q('.rs-wrap'); if (!w) return
+    const old = w.querySelector && w.querySelector('.rs-tk'), oldT = old && old.style ? old.style.transform : null
+    w.innerHTML = `<svg class="rs-svg${n ? ' narrow' : ''}" viewBox="${n ? '0 0 340 540' : '0 0 680 212'}" role="group" aria-label="${vzEsc(t('rs_goal'))}">${g}</svg>`
+    // slide the token from its previous spot to the new one
+    const nu = w.querySelector && w.querySelector('.rs-tk')
+    if (nu && nu.style && oldT) { const to = nu.style.transform; nu.style.transition = 'none'; nu.style.transform = oldT; if (nu.getBoundingClientRect) nu.getBoundingClientRect(); nu.style.transition = ''; nu.style.transform = to }
   }
-  function reset(){ S = { st: { order: '—', payment: '—', inventory: '—', shipping: '—' }, msgs: [], active: null }; steps = build(); idx = 0 }
-  function visible(){
-    const s = S.st, v = []
-    if (s.order === '—') return [t('rs_v_none')]
-    if (s.order === 'CONFIRMED') return [t('rs_v_confirmed')]
-    if (s.order === 'CANCELLED') v.push(t('rs_v_cancelled'))
-    if (s.order === 'PENDING') v.push(t('rs_v_pending'))
-    if (s.payment === 'CHARGED') v.push(t('rs_v_charged'))
-    if (s.payment === 'REFUNDED') v.push(t('rs_v_refunded'))
-    if (s.inventory === 'RESERVED') v.push(t('rs_v_reserved'))
-    if (s.inventory === 'RELEASED') v.push(t('rs_v_released'))
-    if (s.shipping === 'SCHEDULED') v.push(t('rs_v_sched'))
-    return v
+  function refresh(){
+    vzSteps(el, [t('rs_s1'), t('rs_s2'), t('rs_s3')], ph)
+    const a = !running && !K.pend ? ACT[ph] : null
+    K.put('.rx-acts', a ? a.map(function(x){ return `<button type="button" class="viz-btn" data-act="${x[0]}">${t(x[1])}</button>` }).join('') : '')
+    K.next(running ? t('rx_watch') : K.pend ? t('rx_pick') : NEXT[ph] ? t(NEXT[ph]) : t('rs_n_done'))
+    vzPrimary(el, a ? '[data-act]' : '__none__'); K.score()
   }
-  const tone = st => st === 'FAILED' || st === 'CANCELLED' ? '--red' : st === 'REFUNDED' || st === 'RELEASED' ? '--amber' : st === '—' ? '--muted' : st === 'PENDING' ? '--blue' : '--green'
-  function render(caption){
-    const q = s => el.querySelector(s)
-    q('.rs-tools').innerHTML =
-      relRow(relBtn('mode', 'chor', t('rs_chor'), mode === 'chor') + relBtn('mode', 'orch', t('rs_orch'), mode === 'orch')) +
-      relRow(relBtn('fail', 'none', t('rs_f_none'), fail === 'none') +
-        ['payment', 'inventory', 'shipping'].map(s => relBtn('fail', s, t('rs_f', { svc: nm(s) }), fail === s, 'bad')).join(''))
-    const done = steps.slice(0, idx).map(s => s.msg || '✓').join(' → ')
-    const hub = mode === 'orch'
-      ? `<div style="border:2px solid var(--purple);border-radius:8px;padding:.4rem .6rem;margin-bottom:8px;font-size:12px"><b>${t('rs_orchestrator')}</b> · ${t('rs_saga_state', { s: done || '—' })}</div>`
-      : `<div style="border:1px dashed var(--border2);border-radius:8px;padding:.4rem .6rem;margin-bottom:8px;font-size:12px"><b>${t('rs_bus')}</b> · ${done || '—'}</div>`
-    const cards = SVCS.map(function(s, i){
-      const st = S.st[s], act = S.active === s
-      return `<div style="flex:1 1 120px;min-width:0;border:${act ? 3 : 1}px solid var(${act ? '--accent' : '--border'});border-radius:8px;padding:.45rem .55rem;background:var(--bg2)">
-        <div style="font-size:11px;color:var(--muted)">${i + 1}</div><div style="font-weight:700;font-size:13px">${nm(s)}</div>
-        <div style="margin-top:4px;font-size:12px;font-weight:700;color:var(${tone(st)})">${st}</div></div>`
-    }).join('<div aria-hidden="true" style="align-self:center;color:var(--muted)">→</div>')
-    q('.rs-flow').innerHTML = hub + `<div style="display:flex;flex-wrap:wrap;gap:6px">${cards}</div>`
-    q('.rs-side').innerHTML =
-      relBox(`${t('rs_msgs')} · ${t('rs_step', { i: idx, n: steps.length })}`,
-        S.msgs.length ? S.msgs.map((m, i) => `<div style="font-size:12px;margin:2px 0${i === S.msgs.length - 1 ? ';font-weight:700' : ''}">${m}</div>`).join('') : '—') +
-      relBox(t('rs_visible'), visible().map(v => `<div style="font-size:12px;margin:2px 0">• ${v}</div>`).join(''))
-    let out = ''
-    if (idx >= steps.length) out = S.st.order === 'CONFIRMED' ? relBanner(true, t('rs_o_ok')) : relBanner(true, t('rs_o_comp_done'))
-    q('.rs-out').innerHTML = out
-    const st = el.querySelector('[data-vz="step"]'); if (st) st.disabled = idx >= steps.length
-    vzCaption(el, caption)
+  function stop(){ if (timer) { clearInterval(timer); timer = null } running = false }
+  function reset(){ stop(); K.pend = null; K.closeBub(); K.clear(); ph = 0; lastFail = 2; fresh(); draw(); vzCaption(el, t('rs_c_start')); refresh() }
+  function plan(failAt, flake){
+    const l = []
+    const upto = failAt === null ? 3 : failAt - 1
+    for (let i = 0; i <= upto; i++) l.push(['do', i])
+    if (failAt !== null) {
+      l.push(['fail', failAt])
+      for (let i = failAt - 1; i >= 0; i--) {
+        if (flake && i === 1) l.push(['flake', i], ['retry', i])
+        else l.push(['undo', i])
+      }
+    }
+    return l
   }
-  function step(){
-    if (idx >= steps.length) return false
-    const s = steps[idx++]
-    S.st[s.svc] = s.state; S.active = s.svc
-    if (s.msg) S.msgs.push(s.kind === 'cmd' ? `→ ${nm(s.svc)}: <code>${s.msg}</code>` : `⚡ ${nm(s.svc)}: <code>${s.msg}</code>`)
-    render(s.cap)
-    return idx < steps.length
+  function apply(k, i){
+    const name = t(NAMES[i]); tok = i
+    if (k === 'do') {
+      st[i] = 'run'; draw(); vzCaption(el, t('rs_c_do', { s: name, a: t('rs_do' + i) }))
+      const g = gen
+      setTimeout(function(){ if (el.isConnected && g === gen && st[i] === 'run') { st[i] = 'done'; draw() } }, 600)
+    } else if (k === 'fail') { for (let j = 0; j < i; j++) st[j] = 'done'; st[i] = 'fail'; draw(); vzCaption(el, t('rs_c_fail', { s: name, r: t('rs_f' + i) })) }
+    else if (k === 'undo') { back = true; st[i] = 'undone'; draw(); vzCaption(el, t('rs_c_undo', { s: name, a: t('rs_un' + i) })); if (i === lastFail - 1) K.intro('rs_d_un') }
+    else if (k === 'flake') { back = true; st[i] = 'retry'; draw(); vzCaption(el, t('rs_c_flake', { a: t('rs_un' + i) })) }
+    else { st[i] = 'undone'; draw(); vzCaption(el, t('rs_c_retry', { s: name })); K.intro('rs_d_idem') }
   }
-  const body = `<div class="rs-tools"></div><div class="rs-flow"></div>
-    <div class="rs-side" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div>
-    <div class="rs-out"></div>
-    ${vzControls({ play: true, step: true, speed: true })}`
-  el.innerHTML = vzShell(t('rs_title'), body, t('rs_try'), t('rs_expect'))
+  function run(failAt, flake, after){
+    fresh(); draw()
+    const l = plan(failAt, flake); let i = 0
+    running = true; refresh(); apply(l[0][0], l[i++][1])
+    timer = vzTick(el, function(){
+      if (i >= l.length) { stop(); if (failAt === null) { st = ['done', 'done', 'done', 'done']; draw() } after(); refresh(); return }
+      apply(l[i][0], l[i][1]); i++
+    }, 1300)
+  }
+  function happyDone(){ st = ['done', 'done', 'done', 'done']; draw(); ph = 1; vzCaption(el, t('rs_c_happy')); K.clear(); K.banner('ok', t('rs_o_happy')) }
+  wire(el, K, function(tg){
+    const b = tg.closest('button'); if (!b) return
+    if (b.getAttribute('data-vz') === 'reset') return reset()
+    const a = b.getAttribute('data-act')
+    if (running || K.pend) return
+    if (a === 'place') { K.clear(); run(null, false, happyDone) }
+    else if (a === 'inv' || a === 'ship') {
+      const at = a === 'inv' ? 2 : 3
+      K.clear(); fresh(); draw()
+      K.ask({ q: t('rs_q1', { s: t(NAMES[at]) }), right: 'b', why: t('rs_w1'),
+        opts: [['a', t('rs_q1a')], ['b', t('rs_q1b')], ['c', t('rs_q1c')]],
+        go: function(){ lastFail = at; run(at, false, function(){ ph = 2; K.banner('ok', t('rs_o_ok')) }) } })
+      refresh()
+    } else if (a === 'flake') {
+      K.clear()
+      K.ask({ q: t('rs_q2'), right: 'b', why: t('rs_w2'),
+        opts: [['b', t('rs_q2b')], ['a', t('rs_q2a')], ['c', t('rs_q2c')]],
+        go: function(){ run(lastFail, true, function(){ ph = 3; K.banner('ok', t('rs_o_flake')) }) } })
+      refresh()
+    }
+  })
   reset()
-  const P = relPlayer(el, step, 1600)
-  el.onclick = function(e){
-    const b = e.target.closest('button'); if (!b) return
-    const vz = b.getAttribute('data-vz'), sp = b.getAttribute('data-speed'), act = b.getAttribute('data-act'), val = b.getAttribute('data-val')
-    if (vz === 'play') { if (idx >= steps.length) reset(); return P.toggle() }
-    if (vz === 'step') { P.stop(); return step() }
-    if (vz === 'reset') { P.stop(); reset(); return render(t('rs_c_start')) }
-    if (sp) return P.setSpeed(sp)
-    if (act === 'mode' || act === 'fail') {
-      P.stop()
-      if (act === 'mode') mode = val; else fail = val
-      reset()
-      return render(t('rs_c_mode', { m: t('rs_' + mode), f: fail === 'none' ? t('rs_f_none') : t('rs_f', { svc: nm(fail) }) }))
-    }
-  }
-  render(t('rs_c_start'))
+  vzAutoplay(el, [0, 1, 2, 3].map(function(i){ return { run: function(){ apply('do', i); if (i === 0) K.intro('rs_d_do') } } }),
+    { ms: 1600, reset: reset, onStop: function(i, fin){ K.closeBub(); if (fin) happyDone(); refresh() } })
 }
 
 })()

@@ -15,7 +15,7 @@ export default {
         "Đoán partition của message có key, và vì sao thứ tự đúng",
         "Tái hiện lỗi vỡ thứ tự khi tăng số partition"
       ],
-      story: "2 giờ sáng billing chết, 2.000 lời gọi thanh toán thất bại. Queue giúp được, cho đến khi lỗi tính phí cần replay message hôm qua mà queue đã xóa. Thử sandbox bên dưới.",
+      story: "2 giờ sáng billing chết, 2.000 lời gọi thanh toán thất bại. Queue giúp được, cho đến khi lỗi tính phí cần replay message hôm qua mà queue đã xóa. Thử năm sơ đồ bên dưới.",
       intuition: {
         analogy: "Một cuốn sổ cái chung. Nhân viên chỉ ghi thêm dòng ở cuối. Mỗi người đọc giữ một bookmark riêng, nên đọc không xóa gì và có thể tua lại.",
         breaks: "Segment cũ bị xóa sau thời gian retention, nên chỉ replay được phần còn giữ."
@@ -206,9 +206,9 @@ export default {
       ],
       refs: [
         { desc: "Event, topic, partition, producer, consumer trong vài trang." },
-        { desc: "Cách dựng một node chính thức và console tool dùng ở đây." },
         { desc: "--describe, --members, --reset-offsets kèm ví dụ." },
-        { desc: "Image chính thức: mặc định KRaft, biến môi trường, tag." }
+        { desc: "Gợi ý caption 'đang xảy ra' trực tiếp (không dùng lại code)." },
+        { desc: "Gợi ý bảng lag và hiện key trên message." }
       ],
       qa: [
         {
@@ -268,7 +268,7 @@ export default {
         "Tái hiện mất và trùng message bằng cách dời commit offset",
         "Đưa poison message vào DLT và sửa rebalance loop"
       ],
-      story: "2 giờ sáng một broker reboot. Producer dùng acks=1 nên 37 lệnh chuyển tiền đã ack biến mất, và một consumer restart xử lý 200 lệnh hai lần. Thử các mô phỏng bên dưới.",
+      story: "2 giờ sáng một broker reboot. Producer dùng acks=1 nên 37 lệnh chuyển tiền đã ack biến mất, và một consumer restart xử lý 200 lệnh hai lần. Thử ba sơ đồ bên dưới.",
       intuition: {
         analogy: "Một công chứng viên và hai trợ lý cùng chép mọi hợp đồng. Dòng chỉ chính thức khi các trợ lý đã chép xong. Biên nhận trước đó vô giá trị.",
         breaks: "Trợ lý tụt lại bị loại khỏi ISR, nên 'tất cả' có thể co lại còn mình công chứng viên."
@@ -478,7 +478,7 @@ export default {
       refs: [
         { desc: "Leader, follower, ISR, message đã commit, từ nguồn." },
         { desc: "acks, enable.idempotence, delivery.timeout.ms và mặc định." },
-        { desc: "Các setting max.poll.interval.ms, session.timeout.ms, auto-commit, isolation.level." },
+        { desc: "Gợi ý cách vẽ bản sao replica trên từng broker." },
         { desc: "Ack mode, DefaultErrorHandler, DLT recoverer, retry topic." }
       ],
       qa: [

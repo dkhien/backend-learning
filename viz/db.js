@@ -12,7 +12,7 @@ vzI18n({
   iso_try: 'Pick Lost update at READ COMMITTED with no fix and step to the end. Then switch the fix to Atomic UPDATE, or the level to REPEATABLE READ, and compare.',
   iso_expect: 'With no fix at READ COMMITTED the final balance is 50 although 80 was withdrawn from 100. Each fix prevents the loss differently: by computing in the database, by waiting on a lock, by detecting a stale version, or by aborting with 40001.',
   iso_db: 'Committed value in the database', iso_hist: 'Over time', iso_unc: 'Uncommitted', iso_none: '(unchanged)',
-  iso_start: 'Press Step, or click any statement, to start the timeline. Statements are numbered in the order they run.',
+  iso_start: 'Two sessions share one row. Run the statements one by one and watch the row value.',
   iso_blocked: 'blocked: waiting for the other session', iso_bad: 'Anomaly', iso_ok: 'No anomaly',
   iso_snap_stmt: 'READ COMMITTED takes a fresh snapshot for every statement.',
   iso_snap_txn: 'The snapshot is taken at the first query and kept until the end of the transaction.',
@@ -61,7 +61,20 @@ vzI18n({
   iso_v_lost_ok_retry: 'Final balance 20. The conflicting transaction was rejected and its retry succeeded; the cost is that the application must handle 40001 and retry.',
   iso_v_lost_ok_retry0: 'Final balance 20. The version check returned 0 rows and the retry succeeded; the cost is a retry path in the application.',
   iso_v_skew_bad: 'Write skew: the combined balance ended at -100 and the rule was broken.',
-  iso_v_skew_ok: 'The rule held: T2 was rejected with 40001 and its retry refused the withdrawal. The cost is retry logic.'
+  iso_v_skew_ok: 'The rule held: T2 was rejected with 40001 and its retry refused the withdrawal. The cost is retry logic.',
+  iso_goal: 'Watch two sessions touch one row, and see when the data goes wrong.',
+  iso_s1: 'Run the timeline', iso_s2: 'Spot the anomaly', iso_s3: 'Fix it', iso_s4: 'Break it',
+  iso_b_next: 'Run next statement', iso_b_fix: 'Fix: raise the level to {lvl}',
+  iso_b_scn_lost: '💥 Lost update', iso_b_scn_skew: '💥 Write skew', iso_brk: '💥 Break it (you predict first):',
+  iso_n_run: 'Click <b>{b}</b>.', iso_n_fix: 'Anomaly found. Click <b>{b}</b> and replay.', iso_n_brk: 'Pick a <b>💥 Break it</b> scenario, then predict the result.',
+  iso_n_pick: 'Choose what you think will happen.', iso_n_watch: 'Watching the transactions run…', iso_n_done: 'Done. Press Reset, or try another 💥 scenario.',
+  iso_q: 'At READ COMMITTED, how does this end?', iso_q_ok: 'Data correct', iso_q_bad: 'Data wrong (anomaly)', iso_q_abort: 'One transaction aborted',
+  iso_yes: 'You predicted it.', iso_no: 'Not quite.', iso_score: '{a}/{b} predicted',
+  iso_lane: 'Session', iso_row: 'Row in the database', iso_committed: 'committed', iso_uncommitted: 'uncommitted',
+  iso_free: 'Explore freely: any scenario, level or fix', iso_ghost: 'next…',
+  iso_d_T1: 'T1 — one client session running one transaction.', iso_d_T2: 'T2 — a second client session at the same time.',
+  iso_d_lvl: 'Isolation level — how much of the other session you may see.', iso_d_row: 'The committed row everyone agrees on. Uncommitted changes are hidden.',
+  iso_d_anom: 'Anomaly — a result a single-user run could never produce.'
 }, {
   iso_title: 'Isolation timeline: hai session cùng đụng vào một dữ liệu',
   iso_lbl_scn: 'Kịch bản', iso_lbl_lvl: 'Isolation level', iso_lbl_fix: 'Cách sửa (chỉ cho lost update)',
@@ -73,7 +86,7 @@ vzI18n({
   iso_try: 'Chọn Lost update ở READ COMMITTED, không fix, rồi bấm Step đến cuối. Sau đó đổi fix sang Atomic UPDATE, hoặc đổi level sang REPEATABLE READ và so sánh.',
   iso_expect: 'Không fix ở READ COMMITTED thì số dư cuối là 50 dù đã rút 80 từ 100. Mỗi cách sửa chặn mất dữ liệu theo một kiểu: tính trong database, chờ lock, phát hiện version cũ, hoặc abort với 40001.',
   iso_db: 'Giá trị đã commit trong database', iso_hist: 'Theo thời gian', iso_unc: 'Chưa commit', iso_none: '(không đổi)',
-  iso_start: 'Bấm Step, hoặc bấm vào một câu lệnh bất kỳ, để bắt đầu. Các câu lệnh được đánh số theo thứ tự chạy.',
+  iso_start: 'Hai session dùng chung một row. Chạy từng câu lệnh và xem giá trị của row.',
   iso_blocked: 'bị chặn: đang chờ session kia', iso_bad: 'Có anomaly', iso_ok: 'Không có anomaly',
   iso_snap_stmt: 'READ COMMITTED lấy snapshot mới cho mỗi câu lệnh.',
   iso_snap_txn: 'Snapshot được lấy ở câu query đầu tiên và giữ đến hết transaction.',
@@ -122,7 +135,20 @@ vzI18n({
   iso_v_lost_ok_retry: 'Số dư cuối là 20. Transaction xung đột bị từ chối và lần retry thành công; cái giá là ứng dụng phải xử lý 40001 và retry.',
   iso_v_lost_ok_retry0: 'Số dư cuối là 20. Kiểm tra version trả 0 dòng và lần retry thành công; cái giá là ứng dụng cần đường retry.',
   iso_v_skew_bad: 'Write skew: tổng số dư cuối là -100 và quy tắc bị phá.',
-  iso_v_skew_ok: 'Quy tắc được giữ: T2 bị từ chối với 40001 và lần retry đã từ chối khoản rút. Cái giá là phải có logic retry.'
+  iso_v_skew_ok: 'Quy tắc được giữ: T2 bị từ chối với 40001 và lần retry đã từ chối khoản rút. Cái giá là phải có logic retry.',
+  iso_goal: 'Xem hai session cùng đụng vào một row và khi nào dữ liệu bị sai.',
+  iso_s1: 'Chạy timeline', iso_s2: 'Nhận ra anomaly', iso_s3: 'Sửa lại', iso_s4: 'Phá thử',
+  iso_b_next: 'Chạy câu lệnh tiếp', iso_b_fix: 'Sửa: nâng level lên {lvl}',
+  iso_b_scn_lost: '💥 Lost update', iso_b_scn_skew: '💥 Write skew', iso_brk: '💥 Phá thử (đoán trước nhé):',
+  iso_n_run: 'Bấm <b>{b}</b>.', iso_n_fix: 'Đã thấy anomaly. Bấm <b>{b}</b> rồi chạy lại.', iso_n_brk: 'Chọn một kịch bản <b>💥 Phá thử</b>, rồi đoán kết quả.',
+  iso_n_pick: 'Chọn điều bạn nghĩ sẽ xảy ra.', iso_n_watch: 'Đang chạy các transaction…', iso_n_done: 'Xong. Bấm Đặt lại, hoặc thử kịch bản 💥 khác.',
+  iso_q: 'Ở READ COMMITTED, kết quả sẽ ra sao?', iso_q_ok: 'Dữ liệu đúng', iso_q_bad: 'Dữ liệu sai (anomaly)', iso_q_abort: 'Một transaction bị abort',
+  iso_yes: 'Bạn đoán đúng.', iso_no: 'Chưa đúng.', iso_score: '{a}/{b} đoán đúng',
+  iso_lane: 'Session', iso_row: 'Row trong database', iso_committed: 'đã commit', iso_uncommitted: 'chưa commit',
+  iso_free: 'Tự do khám phá: kịch bản, level hay fix bất kỳ', iso_ghost: 'tiếp theo…',
+  iso_d_T1: 'T1 — một session client chạy một transaction.', iso_d_T2: 'T2 — session client thứ hai chạy cùng lúc.',
+  iso_d_lvl: 'Isolation level — bạn được thấy bao nhiêu thứ của session kia.', iso_d_row: 'Row đã commit mà mọi người đều thấy. Thay đổi chưa commit bị ẩn.',
+  iso_d_anom: 'Anomaly — kết quả mà chạy từng người một không bao giờ cho ra.'
 })
 
 VIZ['isolation-timeline'] = function (el) {
@@ -221,7 +247,7 @@ VIZ['isolation-timeline'] = function (el) {
         st('T2', 'ROLLBACK;\n-- retry: re-read, rule check fails, withdrawal refused', t('iso_c_s_retry'), R('sum = 50 < 150, refused', 'ok'))
         verdict = { bad: false, txt: t('iso_v_skew_ok') }
       } else {
-        st('T2', 'COMMIT;', t('iso_c_s_c2_bad'), null, '', { 'id=1': -50, 'id=2': -50 })
+        st('T2', 'COMMIT;', t('iso_c_s_c2_bad'), null, '', { 'id=1': -50, 'id=2': -50})
         verdict = { bad: true, txt: t('iso_v_skew_bad') }
       }
     }
@@ -230,77 +256,174 @@ VIZ['isolation-timeline'] = function (el) {
 
   const dbStr = d => Object.keys(d).map(k => `${k}: ${d[k]}`).join('   ')
   const optList = (arr, pre, sel) => arr.map(k => `<option value="${k}"${k === sel ? ' selected' : ''}>${vzEsc(t(pre + k))}</option>`).join('')
+  const FIXLVL = () => scn === 'skew' ? 'ser' : 'rr'
+  const outcome = () => { const m = model; const abort = m.steps.some(s => s.res && s.res.kind === 'err'); return m.verdict.bad ? 'bad' : abort ? 'abort' : 'ok' }
+  let phase = 'run', pred = null, picked = null, ban = '', busy = false, auto = null, score = { a: 0, b: 0 }, introduced = false, gen = 0
 
   el.innerHTML = vzShell(t('iso_title'), `
     <style>
-      .iso-ctl{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px}
-      .iso-ctl label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:3px}
-      .iso-ctl select{font:inherit;font-size:13px;padding:4px 6px;border:1px solid var(--border);border-radius:6px;background:var(--bg2);color:var(--text)}
-      .iso-ctl select:disabled{opacity:.45}
-      .iso-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin-bottom:10px}
-      .iso-h{font-weight:700;font-size:13px;padding:2px 6px;border-bottom:3px solid}
-      .iso-h.t1{border-color:var(--blue);color:var(--blue)}.iso-h.t2{border-color:var(--amber);color:var(--amber)}
-      .iso-cell{min-width:0}
-      .iso-step{display:block;width:100%;text-align:left;font:inherit;cursor:pointer;color:var(--text);background:var(--bg2);border:1px solid var(--border);border-left-width:4px;border-radius:6px;padding:5px 8px}
+      .iso-w{position:relative}
+      .iso-lv{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;font-size:12px}
+      .iso-chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid var(--border2);background:var(--bg3);cursor:pointer}
+      .iso-lanes{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;position:relative;margin-bottom:8px}
+      .iso-lanes:before{content:'';position:absolute;left:50%;top:26px;bottom:0;border-left:2px dashed var(--border2)}
+      .iso-h{font-weight:800;font-size:13px;padding:3px 8px;border-radius:8px;text-align:center;cursor:pointer}
+      .iso-h.t1{background:var(--blue-bg);color:var(--blue);border:1.5px solid var(--blue)}
+      .iso-h.t2{background:var(--amber-bg);color:var(--amber);border:1.5px solid var(--amber)}
+      .iso-cell{min-width:0;margin-top:6px;position:relative;z-index:1}
+      .iso-step{border:1.5px solid var(--border2);border-left-width:5px;border-radius:8px;background:var(--bg2);padding:4px 8px;transition:all .35s;animation:iso-in .4s ease-out}
+      @keyframes iso-in{0%{opacity:0;transform:translateY(-6px)}100%{opacity:1;transform:none}}
       .iso-step.t1{border-left-color:var(--blue)}.iso-step.t2{border-left-color:var(--amber)}
-      .iso-step.off{opacity:.45}.iso-step.now{outline:2px solid var(--text);outline-offset:1px}
-      .iso-step pre{margin:2px 0 0;white-space:pre-wrap;word-break:break-word;font-size:12px;font-family:ui-monospace,Menlo,Consolas,monospace;background:none;border:0;padding:0;color:inherit}
-      .iso-n{font-size:11px;color:var(--muted);font-weight:700}
-      .iso-res{font-size:12px;margin:3px 0 0 4px;font-weight:600}
+      .iso-step.past{opacity:.62}
+      .iso-step.now{opacity:1;outline:3px solid var(--accent);background:var(--accent-bg)}
+      .iso-step.ghost{border-style:dashed;opacity:.4;font-size:12px;color:var(--muted)}
+      .iso-step pre{margin:2px 0 0;white-space:pre-wrap;word-break:break-word;font-size:11.5px;font-family:ui-monospace,Menlo,Consolas,monospace;background:none;border:0;padding:0;color:inherit}
+      .iso-n{font-size:11px;color:var(--muted);font-weight:800}
+      .iso-res{font-size:12px;margin-top:2px;font-weight:700}
       .iso-res.ok{color:var(--green)}.iso-res.err{color:var(--red)}.iso-res.wait{color:var(--amber)}
-      .iso-state{border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--bg2);font-size:13px;margin-bottom:8px}
-      .iso-state code{font-size:13px}
-      .iso-verdict{border-radius:8px;padding:8px 10px;font-size:13px;font-weight:600;border:2px solid}
-      .iso-verdict.bad{border-color:var(--red);color:var(--red)}.iso-verdict.ok{border-color:var(--green);color:var(--green)}
-      @media (max-width:560px){.iso-grid{grid-template-columns:1fr}.iso-h.t2{display:none}}
+      .iso-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:1.5px solid var(--border2);border-radius:10px;background:var(--bg2);padding:7px 10px;margin-bottom:8px}
+      .iso-val{font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:800;font-size:14px;padding:3px 12px;border-radius:999px;background:var(--green-bg);border:2px solid var(--green);transition:all .3s;cursor:pointer}
+      .iso-unc{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;padding:2px 10px;border-radius:999px;border:2px dashed var(--amber);background:var(--amber-bg)}
+      .iso-hist{font-size:11.5px;color:var(--muted)}
+      .iso-ban{padding:8px 10px;border-radius:10px;font-size:13px;line-height:1.5;border:2px solid;margin-top:6px;cursor:pointer}
+      .iso-ban.bad{border-color:var(--red);background:var(--red-bg)}.iso-ban.ok{border-color:var(--green);background:var(--green-bg)}
+      .iso-pred{border:1.5px dashed var(--amber);background:var(--amber-bg);border-radius:10px;padding:8px 10px;margin-top:8px}
+      .iso-pred-o{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+      .iso-ctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px}
+      .iso-ctl .viz-btn,.iso-pred .viz-btn{min-height:40px}
+      .iso-brkl{width:100%;font-size:12px;font-weight:700;color:var(--red)}
+      .viz-btn.iso-brk:not(.vz-primary){border-color:var(--red-lt);color:var(--red)}
+      .iso-sc{font-size:11.5px;color:var(--muted);margin-left:auto}
+      .iso-bub{position:absolute;z-index:6;max-width:260px;background:var(--bg2);border:1.5px solid var(--accent);border-radius:10px;padding:6px 10px;font-size:12.5px;box-shadow:0 4px 14px rgba(0,0,0,.22);pointer-events:none}
+      .iso-bub[hidden]{display:none}
+      .iso-free{margin-top:8px;font-size:12.5px}.iso-free summary{cursor:pointer;color:var(--muted);min-height:32px;line-height:32px}
+      .iso-sel{display:flex;flex-wrap:wrap;gap:10px;margin-top:4px}
+      .iso-sel label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:3px}
+      .iso-sel select{font:inherit;font-size:13px;padding:4px 6px;border:1px solid var(--border);border-radius:6px;background:var(--bg2);color:var(--text)}
+      .iso-sel select:disabled{opacity:.45}
+      @media (max-width:560px){.iso-lanes{gap:0 8px}.iso-step pre{font-size:10.5px}}
     </style>
-    <div class="iso-ctl">
+    <div class="iso-w">
+      <div class="iso-lv"><span class="iso-chip" data-term="lvl"></span><span class="iso-hist"></span></div>
+      <div class="iso-row"><span class="iso-hist" data-term="row">${t('iso_row')}</span><span class="iso-val" data-term="row"></span><span class="iso-unc" hidden></span></div>
+      <div class="iso-lanes"><div class="iso-h t1" data-term="T1">T1</div><div class="iso-h t2" data-term="T2">T2</div><div class="iso-tl" style="display:contents"></div></div>
+      <div class="iso-bx"></div>
+      <div class="iso-bub" hidden></div>
+    </div>
+    <div class="vz-controls iso-foot"><button class="viz-btn viz-btn-reset" data-vz="reset">${t('vz_reset')}</button><span class="iso-sc"></span></div>
+    <details class="iso-free"><summary>${t('iso_free')}</summary><div class="iso-sel">
       <label>${t('iso_lbl_scn')}<select class="iso-scn">${optList(SCN, 'iso_scn_', scn)}</select></label>
       <label>${t('iso_lbl_lvl')}<select class="iso-lvl">${optList(['rc', 'rr', 'ser'], 'iso_lvl_', lvl)}</select></label>
       <label>${t('iso_lbl_fix')}<select class="iso-fix" disabled>${optList(FIX, 'iso_fix_', fix)}</select></label>
-    </div>
-    ${vzControls({ step: true })}
-    <div class="iso-grid"><div class="iso-h t1">T1</div><div class="iso-h t2">T2</div><div class="iso-tl" style="display:contents"></div></div>
-    <div class="iso-state"><strong>${t('iso_db')}:</strong> <code class="iso-db"></code>
-      <div class="iso-unc"></div><div class="iso-hist"></div></div>
-    <div class="iso-verdict-box" aria-live="polite"></div>`, t('iso_try'), t('iso_expect'))
+      <button class="viz-btn" data-vz="step">${t('vz_step')}</button></div></details>`, t('iso_goal'))
 
   const q = s => el.querySelector(s)
+  const demo = () => !!(el.__vzAuto && el.__vzAuto.running())
+  const bub = (anchor, html) => {
+    const w = q('.iso-w'), b = q('.iso-bub'); if (!anchor || !w) return
+    b.innerHTML = html; b.hidden = false
+    const wr = w.getBoundingClientRect(), ar = anchor.getBoundingClientRect()
+    b.style.left = Math.max(4, Math.min(ar.left - wr.left, wr.width - 264)) + 'px'
+    b.style.top = (ar.bottom - wr.top + 6) + 'px'
+    clearTimeout(b._t); b._t = setTimeout(() => { b.hidden = true }, 6000)
+  }
+  const term = (k, anchor) => bub(anchor, '<b>' + vzEsc(t('iso_d_' + k).split(' — ')[0]) + '</b> — ' + vzEsc(t('iso_d_' + k).split(' — ').slice(1).join(' — ')))
+  const btn = (a, label, prim, cls) => `<button class="viz-btn${cls ? ' ' + cls : ''}" data-act="${a}"${prim ? ' data-primary' : ''}>${label}</button>`
+  const last = () => model.steps.length - 1
 
-  function render() {
-    const last = model.steps.length - 1
-    q('.iso-tl').innerHTML = model.steps.map((s, i) => {
-      const on = i <= cur
-      const res = on && s.res ? `<div class="iso-res ${s.res.kind}">${s.res.kind === 'err' ? '✖ ' : s.res.kind === 'wait' ? '⏳ ' : '→ '}${vzEsc(s.res.txt)}</div>` : ''
-      const cell = `<div class="iso-cell"><button class="iso-step ${s.w.toLowerCase()} ${on ? 'on' : 'off'}${i === cur ? ' now' : ''}" data-i="${i}"${i === cur ? ' aria-current="step"' : ''}><span class="iso-n">#${i + 1} ${s.w}</span><pre>${vzEsc(s.sql)}</pre></button>${res}</div>`
-      return s.w === 'T1' ? cell + '<div></div>' : '<div></div>' + cell
-    }).join('')
-    const d = cur >= 0 ? model.steps[cur].db : model.init
-    q('.iso-db').innerHTML = vzEsc(dbStr(d))
-    q('.iso-unc').innerHTML = cur >= 0 && model.steps[cur].unc ? `<em>${t('iso_unc')}:</em> <code>${vzEsc(model.steps[cur].unc)}</code>` : ''
-    const hist = [dbStr(model.init)]
-    for (let i = 0; i <= cur; i++) { const s = dbStr(model.steps[i].db); if (s !== hist[hist.length - 1]) hist.push(s) }
-    q('.iso-hist').innerHTML = hist.length > 1 ? `<em>${t('iso_hist')}:</em> <code>${vzEsc(hist.join('  →  '))}</code>` : ''
-    const v = model.verdict
-    q('.iso-verdict-box').innerHTML = cur === last
-      ? `<div class="iso-verdict ${v.bad ? 'bad' : 'ok'}">${v.bad ? '⚠ ' : '✔ '}${t(v.bad ? 'iso_bad' : 'iso_ok')}: ${vzEsc(v.txt)}</div>` : ''
-    vzCaption(el, cur >= 0 ? model.steps[cur].cap : t('iso_start'))
+  function controls() {
+    if (busy) return `<div class="iso-ctl"><span style="color:var(--muted);font-style:italic;font-size:12.5px">⏳ ${t('iso_n_watch')}</span></div>`
+    if (pred) return `<div class="iso-pred"><b>🤔 ${t('iso_q')}</b><div class="iso-pred-o">${['ok', 'bad', 'abort'].map(k => `<button class="viz-btn" data-pick="${k}">${t('iso_q_' + k)}</button>`).join('')}</div></div>`
+    if (cur < last()) return `<div class="iso-ctl">${btn('next', t('iso_b_next') + ' (' + (cur + 2) + '/' + (last() + 1) + ')', true)}</div>`
+    if (model.verdict.bad && lvl === 'rc') return `<div class="iso-ctl">${btn('fix', t('iso_b_fix', { lvl: LV[FIXLVL()] }), true)}</div>`
+    const bk = ['lost', 'skew'].map((k, i) => btn('brk', t('iso_b_scn_' + k), i === 0 && !ban.includes('data-brk'), 'iso-brk')).join('')
+    return `<div class="iso-ctl"><div class="iso-brkl">${t('iso_brk')}</div>${bk}</div>`
+  }
+  function nextLine() {
+    if (demo()) return
+    let nx
+    if (busy) nx = t('iso_n_watch')
+    else if (pred) nx = t('iso_n_pick')
+    else if (cur < last()) nx = t('iso_n_run', { b: t('iso_b_next') })
+    else if (model.verdict.bad && lvl === 'rc') nx = t('iso_n_fix', { b: t('iso_b_fix', { lvl: LV[FIXLVL()] }) })
+    else nx = ban ? t('iso_n_done') : t('iso_n_brk')
+    vzNext(el, '<span>' + nx + '</span>')
   }
 
-  function rebuild() {
-    cur = -1
+  function render() {
+    const L = last()
+    q('.iso-chip').innerHTML = '🔒 ' + LV[lvl]
+    q('.iso-tl').innerHTML = model.steps.map((s, i) => {
+      const cls = i < cur ? 'past' : i === cur ? 'now' : i === cur + 1 && !busy ? 'ghost' : null
+      const mine = s.w === 'T1'
+      let cell = ''
+      if (cls) {
+        const res = i <= cur && s.res ? `<div class="iso-res ${s.res.kind}">${s.res.kind === 'err' ? '✖ ' : s.res.kind === 'wait' ? '⏳ ' : '→ '}${vzEsc(s.res.txt)}</div>` : ''
+        cell = cls === 'ghost'
+          ? `<div class="iso-cell"><div class="iso-step ghost t${mine ? 1 : 2}">#${i + 1} ${t('iso_ghost')}</div></div>`
+          : `<div class="iso-cell"><div class="iso-step ${s.w.toLowerCase()} ${cls}" data-i="${i}"><span class="iso-n">#${i + 1}</span><pre>${vzEsc(s.sql)}</pre>${res}</div></div>`
+      } else cell = '<div class="iso-cell"></div>'
+      return mine ? cell + '<div class="iso-cell"></div>' : '<div class="iso-cell"></div>' + cell
+    }).join('')
+    const d = cur >= 0 ? model.steps[cur].db : model.init
+    const vEl = q('.iso-val'), nv = dbStr(d)
+    if (vEl.textContent !== nv) { vEl.textContent = nv; vzFlash(vEl) }
+    const u = cur >= 0 ? model.steps[cur].unc : ''
+    const uEl = q('.iso-unc'); uEl.hidden = !u; uEl.textContent = u ? t('iso_uncommitted') + ': ' + u : ''
+    const hist = [dbStr(model.init)]
+    for (let i = 0; i <= cur; i++) { const x = dbStr(model.steps[i].db); if (x !== hist[hist.length - 1]) hist.push(x) }
+    q('.iso-lv .iso-hist').textContent = hist.length > 1 ? t('iso_hist') + ': ' + hist.join(' → ') : ''
+    const fin = cur === L && !busy
+    const v = model.verdict
+    q('.iso-bx').innerHTML = (fin ? `<div class="iso-ban ${v.bad ? 'bad' : 'ok'}" data-term="anom" role="status">${ban ? vzEsc(ban) + ' ' : ''}${v.bad ? '⚠️ ' : '✅ '}<b>${t(v.bad ? 'iso_bad' : 'iso_ok')}</b>: ${vzEsc(v.txt)}</div>` : '') + controls()
+    q('.iso-sc').textContent = score.b ? t('iso_score', score) : ''
+    vzSteps(el, ['iso_s1', 'iso_s2', 'iso_s3', 'iso_s4'].map(k => t(k)), cur < L ? 0 : v.bad && lvl === 'rc' ? 1 : lvl !== 'rc' || !v.bad ? (ban || scn === 'lost' || scn === 'skew' ? 3 : 2) : 2)
+    vzCaption(el, cur >= 0 ? model.steps[cur].cap : t('iso_start'))
+    nextLine()
+    vzPrimary(el, '[data-primary]')
+    if (cur >= 0 && !introduced && !demo()) { introduced = true; term('lvl', q('.iso-chip')) }
+  }
+
+  function rebuild(keep) {
+    gen++; busy = false
+    cur = -1; pred = null; picked = null; if (!keep) ban = ''
     q('.iso-fix').disabled = scn !== 'lost'
+    q('.iso-scn').value = scn; q('.iso-lvl').value = lvl; q('.iso-fix').value = fix
     model = build()
     render()
   }
+  function play() {   // animate the whole timeline, then banner
+    const g = ++gen; busy = true; cur = -1; render()
+    const tick = () => {
+      if (g !== gen || !el.isConnected) return
+      cur++; busy = cur < last(); render()
+      if (cur < last()) setTimeout(tick, 1100)
+      else { busy = false; render() }
+    }
+    setTimeout(tick, 300)
+  }
 
   el.addEventListener('click', e => {
-    const b = e.target && e.target.closest ? e.target.closest('[data-i],[data-vz]') : null
-    if (!b) return
-    if (b.getAttribute('data-vz') === 'step') cur = Math.min(cur + 1, model.steps.length - 1)
-    else if (b.getAttribute('data-vz') === 'reset') cur = -1
-    else if (b.getAttribute('data-i') !== null) cur = Number(b.getAttribute('data-i'))
-    render()
+    const tg = e.target; if (!tg || !tg.closest) return
+    const b = tg.closest('button')
+    if (b && el.contains(b)) {
+      const a = b.getAttribute('data-act'), pk = b.getAttribute('data-pick'), vz = b.getAttribute('data-vz')
+      q('.iso-bub').hidden = true
+      if (vz === 'reset') { scn = 'nonrep'; lvl = 'rc'; fix = 'none'; rebuild(); return }
+      if (vz === 'step') { cur = Math.min(cur + 1, last()); render(); return }
+      if (busy) return
+      if (a === 'next') { cur = Math.min(cur + 1, last()); render(); return }
+      if (a === 'fix') { lvl = FIXLVL(); rebuild(true); ban = ''; play(); return }
+      if (a === 'brk') { scn = b.getAttribute('data-act') === 'brk' && /skew|Write/.test(b.textContent) ? 'skew' : 'lost'; lvl = 'rc'; fix = 'none'; rebuild(); pred = true; render(); return }
+      if (pk) {
+        const right = outcome() === pk; score.b++; if (right) score.a++
+        ban = (right ? '✅ ' + t('iso_yes') : '⚠️ ' + t('iso_no'))
+        pred = null; play(); return
+      }
+      return
+    }
+    const sel = tg.closest('[data-term]')
+    if (sel) term(sel.getAttribute('data-term'), sel); else q('.iso-bub').hidden = true
   })
   el.addEventListener('change', e => {
     const c = e.target && e.target.className
@@ -312,4 +435,6 @@ VIZ['isolation-timeline'] = function (el) {
   })
 
   rebuild()
+  const run = () => { cur = Math.min(cur + 1, last()); render() }
+  auto = vzAutoplay(el, model.steps.map(() => ({ run, ms: 1500 })), { reset(){ scn = 'nonrep'; lvl = 'rc'; fix = 'none'; rebuild() }, onStop(){ render() } })
 }
