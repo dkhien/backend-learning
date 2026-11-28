@@ -752,17 +752,47 @@ List<Account> findAll();`,
     id: "db-w4", num: "Week 4", module: "db",
     title: "Locking, Deadlocks & Isolation Levels",
     subtitle: "The most critical database week — financial transactions depend on getting this exactly right",
-    hours: 12, tagClasses: ["tag-db","tag-time"], tagLabels: ["DB Internals","~12 hours"],
+    hours: 13, tagClasses: ["tag-db","tag-time"], tagLabels: ["DB Internals","~13 hours"],
     ddia: { chapter: "Chapter 7 — Transactions (all of it)", note: "This is the most important DDIA chapter for your role. Weak isolation levels, dirty reads, non-repeatable reads, write skew. The banking examples in this lab directly parallel Kleppmann's examples. Read all of Chapter 7 this week." },
     objectives: [
-      "Reproduce a non-repeatable read anomaly under Read Committed isolation",
-      "Confirm that Repeatable Read prevents the same anomaly",
-      "Reliably produce a deadlock between two concurrent sessions",
-      "Detect a deadlock using pg_locks and pg_stat_activity",
-      "Fix a deadlock using consistent lock ordering",
-      "Explain all four isolation levels and what anomalies each prevents"
+      "Reproduce a non-repeatable read under Read Committed and confirm Repeatable Read prevents it",
+      "Explain the five anomalies (dirty read, non-repeatable read, phantom, lost update, write skew) and which PostgreSQL level prevents each",
+      "Reproduce a lost update with two sessions and fix it four ways: atomic UPDATE, SELECT FOR UPDATE, version column, SERIALIZABLE with retry on 40001",
+      "Choose between blocking, retrying and optimistic strategies for a given contention level and justify the trade-off",
+      "Reliably produce a deadlock, detect it with pg_locks and pg_stat_activity, and fix it with consistent lock ordering",
+      "Build a job queue where two workers claim rows without blocking or double-processing using FOR UPDATE SKIP LOCKED"
     ],
     diagram: { type: "isolation", caption: "Isolation levels vs anomalies — what each level prevents", intro: "SQL defines four isolation levels that control what one transaction can see when other transactions are running concurrently. Getting this wrong in banking means reading a stale account balance, seeing a phantom row in a retry loop, or losing an update when two transactions modify the same record simultaneously. The table below maps each level to what it prevents — and the banking consequence of each choice." },
+    viz: ["isolation-timeline"],
+    story: `<p>Payday, 09:00. A customer has <strong>100</strong> in the account. Two requests arrive within a few milliseconds of each other: a card payment of 30 and a standing order of 50. Each request handler does the obvious thing: <code>SELECT balance</code>, subtract in Java, <code>UPDATE balance = :new</code>. Both read 100. One writes 70, the other writes 50. The final balance is <strong>50</strong>: 80 left the account but only 50 was recorded. No exception, no log line, no failed test, because each request on its own was correct.</p>
+<p>A second request pair makes it worse. A customer holds two accounts and the rule is that their <span class="term" data-def="Write skew: two transactions each check a condition over rows, then each write a different row; both checks were true when made but the combination breaks the rule.">combined balance</span> must stay at or above zero. Both requests check the sum (200), both withdraw 150 from different accounts, both commit. Combined balance: -100. Different rows, so no row lock ever collided.</p>
+<p>These bugs only appear under concurrency, they are not reproducible in a unit test, and they cost money. This week you learn exactly what the database promises when transactions overlap, and what you must add yourself.</p>`,
+    intuition: {
+      analogy: `Think of the database as a ledger book in a shared office. When you start a transaction you are handed a <strong>photocopy</strong> of the ledger to read from, while everyone else keeps writing in the original. <em>Read Committed</em> means you get a fresh photocopy before every question you ask. <em>Repeatable Read</em> means one photocopy for your whole transaction. Writes always go to the original, and a row someone else is currently writing is taped shut until they finish (a row lock).`,
+      breaks: `The photocopy only protects what you <em>read</em>. If you decide something from your copy and then write to the original, the original may have moved on, and that is exactly a lost update. Two people editing different rows never touch the same tape, so write skew slips through. Also, Serializable is not "a bigger photocopy": PostgreSQL watches which transactions read what the others wrote and cancels one of them when the combination could not have happened one after another.`
+    },
+    terms: [
+      { term: "snapshot (MVCC)", def: "PostgreSQL keeps several versions of a row (multi-version concurrency control). A snapshot is the set of versions that were committed at a given moment; a statement or transaction reads from one snapshot, so readers never block writers.", analogy: "A photocopy of the ledger." },
+      { term: "isolation level", def: "A setting that says how much of the concurrency mess a transaction is protected from: Read Committed (new snapshot per statement), Repeatable Read (one snapshot per transaction), Serializable (as if transactions ran one at a time).", analogy: "How often you refresh your photocopy, and whether the office checks for conflicts." },
+      { term: "anomaly", def: "A result that could not occur if transactions ran strictly one after another: dirty read, non-repeatable read, phantom, lost update, write skew." },
+      { term: "row lock", def: "A lock on one row taken by UPDATE, DELETE or SELECT ... FOR UPDATE. Other writers of that row wait until the holder commits or rolls back; plain reads do not wait.", analogy: "Tape over the row in the original ledger." },
+      { term: "lost update", def: "Two transactions read the same value, both compute a new value from it, and the second write silently overwrites the first. Caused by read-modify-write done in the application." },
+      { term: "write skew", def: "Two transactions read overlapping data, then write different rows, each keeping a rule true on its own but breaking it together. Snapshot isolation (Repeatable Read) allows it; Serializable does not." },
+      { term: "serialization failure (40001)", def: "SQLSTATE 40001: PostgreSQL cancelled your transaction because completing it would break the isolation level you asked for. Nothing is wrong with your SQL; the correct response is to retry the whole transaction." },
+      { term: "optimistic vs pessimistic locking", def: "Pessimistic: take a lock first (SELECT ... FOR UPDATE) and make others wait. Optimistic: do not lock, check at write time that nothing changed (version column) and retry if it did." }
+    ],
+    ddiaFoundations: {
+      chapter: "Chapter 7 — Transactions",
+      ideas: [
+        "ACID is a set of promises with different owners. Atomicity (all or nothing on failure) and durability are the database's job. Isolation (concurrent transactions behave as if serial) is configurable and usually weaker than the name suggests. Consistency (your business rules hold) is the application's duty: the database can only enforce rules you declare as constraints.",
+        "Most databases default to a level weaker than serializable because stronger isolation costs throughput. Every level is defined by which race conditions it still allows, so the useful question is not 'which level is best' but 'which anomaly can my code hit at the level I run'.",
+        "Snapshot isolation is built on keeping several versions of each row: each transaction reads a consistent snapshot while writers create new versions, so reads and writes do not block each other. PostgreSQL's Repeatable Read is this model, which is why it also hides phantom rows.",
+        "A lost update is a read-modify-write cycle gone wrong. The remedies are: let the database do the arithmetic atomically, lock the row before reading, compare-and-set with a version, or use an isolation level that detects the conflict and aborts one party.",
+        "Write skew and phantoms are a different failure: a decision is based on a premise (a sum, a count, 'someone is on call') that another transaction invalidates by writing different rows. Row locks on the rows you wrote do not help, so you need serializable isolation or you must lock the rows you only read.",
+        "There are three ways to get real serializability: literally run transactions one at a time, two-phase locking (readers and writers block each other), or serializable snapshot isolation (optimistic, detects dangerous read/write dependencies at commit). PostgreSQL uses the third, which is why serializable transactions can fail and must be retried."
+      ],
+      read: "Weak Isolation Levels, Preventing Lost Updates, Write Skew and Phantoms, Serializability"
+    },
     labs: [
       {
         num: 1, title: "Demonstrate isolation level anomalies",
@@ -794,6 +824,7 @@ COMMIT;`,
           },
           {
             text: "Session A — read the same row again without closing the transaction. What value do you see?",
+            predict: { ask: "Session A is at READ COMMITTED and Session B has committed 99999.99. Which value does A's second SELECT return, 50000.00 or 99999.99?", answer: "99999.99. Under READ COMMITTED every statement gets a fresh snapshot, so it sees everything committed before that statement began." },
             code:
 `-- Session A (still in the same BEGIN block)
 SELECT balance FROM accounts WHERE id = 1;
@@ -803,6 +834,7 @@ ROLLBACK;`,
           },
           {
             text: "Repeat the experiment with REPEATABLE READ isolation. Start Session A with this instead:",
+            predict: { ask: "Same experiment, but Session A now uses REPEATABLE READ. What does A's second SELECT return, and what would happen if A tried to UPDATE that row afterwards?", answer: "A still sees 50000.00 because its snapshot was fixed at its first query. An UPDATE of that row would fail with 40001 (could not serialize access due to concurrent update), because the row changed after A's snapshot." },
             code:
 `-- Session A with higher isolation
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;
@@ -844,6 +876,7 @@ UPDATE accounts SET balance = balance - 500 WHERE id = 1;
           },
           {
             text: "Session B — start a competing transfer in the opposite direction. Lock row 2, then try to lock row 1.",
+            predict: { ask: "Session A already holds the lock on row 1. What does Session B's second UPDATE (on row 1) do?", answer: "It waits. B does not fail and does not see A's uncommitted change; it just blocks until A commits or rolls back. Nothing is wrong yet, because this is a plain wait, not a cycle." },
             code:
 `-- Session B
 BEGIN;
@@ -854,6 +887,7 @@ UPDATE accounts SET balance = balance + 300 WHERE id = 1;
           },
           {
             text: "Session A — now try to lock row 2. This creates the circular wait.",
+            predict: { ask: "A holds row 1 and waits for row 2; B holds row 2 and waits for row 1. How long do both sessions hang, and what ends it?", answer: "Not forever. PostgreSQL checks for a cycle after deadlock_timeout (1 second by default), picks one transaction as the victim and aborts it with SQLSTATE 40P01. The other proceeds." },
             code:
 `-- Session A (return here after Session B is waiting)
 UPDATE accounts SET balance = balance + 500 WHERE id = 2;
@@ -896,20 +930,272 @@ COMMIT;`,
           { label: "Handling deadlocks in Spring Boot", body: "Postgres throws error code 40P01 (deadlock_detected). Spring translates this to CannotAcquireLockException. You can add retry logic with @Retryable(value = CannotAcquireLockException.class, maxAttempts = 3). But the better fix is consistent lock ordering — then deadlocks never happen in the first place. Retry logic is a safety net, not a substitute for correct locking." }
         ],
         solution: null
+      },
+      {
+        num: 3, title: "Lost update: four fixes",
+        goal: "Reproduce a lost update with two psql sessions, then fix it four ways (atomic UPDATE, SELECT FOR UPDATE, version column, SERIALIZABLE with retry) and compare how each behaves under contention.",
+        setup: {
+          desc: "Uses the accounts table from Week 1. Add a version column and set account 1 to a known state. Re-run the reset statement before every fix.",
+          steps: [
+            { text: "Add the version column once:", code: "ALTER TABLE accounts\n  ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;", lang: "sql" },
+            { text: "Reset before each experiment:", code: "UPDATE accounts SET balance = 100, version = 1 WHERE id = 1;", lang: "sql" }
+          ]
+        },
+        explore: [
+          {
+            text: "Reproduce the bug. Both sessions run at the default READ COMMITTED and read the balance first. Session A:",
+            code:
+`-- Session A
+BEGIN;
+SELECT balance FROM accounts WHERE id = 1;`,
+            lang: "sql",
+            note: "A sees 100 and will withdraw 30 (application computes 100 - 30 = 70)."
+          },
+          {
+            text: "Session B reads the same row, then both write the value they computed. Run B's SELECT first, then A's UPDATE and COMMIT, then B's UPDATE and COMMIT.",
+            predict: { ask: "A withdraws 30 and B withdraws 50 from a balance of 100. What is the final balance?", answer: "50, not 20. Both read 100 and wrote an absolute value. B's write replaced A's without any error, so A's withdrawal is lost. This is a lost update." },
+            code:
+`-- Session B
+BEGIN;
+SELECT balance FROM accounts WHERE id = 1;
+
+-- Session A
+UPDATE accounts SET balance = 70 WHERE id = 1;
+COMMIT;
+
+-- Session B
+UPDATE accounts SET balance = 50 WHERE id = 1;
+COMMIT;
+
+SELECT balance FROM accounts WHERE id = 1;`,
+            lang: "sql",
+            note: "The root cause is read-modify-write in the application: the value 50 was computed from a read that was already stale when it was written."
+          },
+          {
+            text: "Fix 1, atomic UPDATE. Reset, then let the database do the arithmetic. A updates but does not commit; B runs the same kind of statement and blocks.",
+            predict: { ask: "A has an uncommitted UPDATE ... balance = balance - 30. B now runs balance = balance - 50 on the same row. What happens to B, and what is the final balance after A commits?", answer: "B blocks on A's row lock. When A commits, B re-evaluates its WHERE clause against the new committed row (70), subtracts 50 and ends with 20. No stale value is ever held by the application." },
+            code:
+`-- Session A
+BEGIN;
+UPDATE accounts SET balance = balance - 30
+WHERE id = 1 AND balance >= 30;
+
+-- Session B (blocks)
+BEGIN;
+UPDATE accounts SET balance = balance - 50
+WHERE id = 1 AND balance >= 50;
+
+-- Session A
+COMMIT;
+
+-- Session B (now completes)
+COMMIT;
+SELECT balance FROM accounts WHERE id = 1;`,
+            lang: "sql",
+            note: "Final balance 20. UPDATE 0 would mean insufficient funds. Cheapest fix, but it only works when the new value is a function of the old one that SQL can express."
+          },
+          {
+            text: "Fix 2, pessimistic lock. Reset. Both sessions lock the row before reading it. B waits at its SELECT, not at its UPDATE.",
+            predict: { ask: "B's SELECT ... FOR UPDATE was blocked while A held the lock. Which balance does B receive once A commits: 100 or 70?", answer: "70. After waiting, B gets the latest committed version of the row, not the old one, so its computation starts from the truth." },
+            code:
+`-- Session A
+BEGIN;
+SELECT balance FROM accounts WHERE id = 1 FOR UPDATE;
+
+-- Session B (blocks)
+BEGIN;
+SELECT balance FROM accounts WHERE id = 1 FOR UPDATE;
+
+-- Session A
+UPDATE accounts SET balance = 70 WHERE id = 1;
+COMMIT;
+
+-- Session B (returns 70)
+UPDATE accounts SET balance = 20 WHERE id = 1;
+COMMIT;`,
+            lang: "sql",
+            note: "Works for any computation, even ones SQL cannot express. Cost: other writers queue behind the lock for the whole transaction, so keep it short and lock rows in a consistent order (Lab 2)."
+          },
+          {
+            text: "Fix 3, optimistic version check. Reset. Nobody locks; the UPDATE only succeeds if the version is still the one you read. Read the row in both sessions first.",
+            code:
+`-- Session A and Session B
+BEGIN;
+SELECT balance, version FROM accounts WHERE id = 1;
+
+-- Session A
+UPDATE accounts SET balance = 70, version = version + 1
+WHERE id = 1 AND version = 1;
+COMMIT;
+
+-- Session B
+UPDATE accounts SET balance = 50, version = version + 1
+WHERE id = 1 AND version = 1;`,
+            lang: "sql",
+            note: "B's UPDATE reports UPDATE 0: the version is now 2. The application must treat 0 rows as a conflict, ROLLBACK, re-read and retry. This is what JPA @Version does for you. No lock is held while the user 'thinks', but under heavy contention many attempts fail and retry."
+          },
+          {
+            text: "Fix 4, SERIALIZABLE with retry. Reset, then repeat the original buggy read-modify-write, but start both transactions at SERIALIZABLE.",
+            predict: { ask: "Same code as the buggy version, but both sessions use ISOLATION LEVEL SERIALIZABLE. What happens to B's UPDATE?", answer: "B fails with ERROR 40001: could not serialize access due to concurrent update. The database refuses to let B overwrite a row that changed after its snapshot; the application must roll back and run the whole transaction again." },
+            code:
+`-- Session A and Session B
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT balance FROM accounts WHERE id = 1;
+
+-- Session A
+UPDATE accounts SET balance = 70 WHERE id = 1;
+COMMIT;
+
+-- Session B
+UPDATE accounts SET balance = 50 WHERE id = 1;
+ROLLBACK;
+
+-- Session B retries the whole transaction
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT balance FROM accounts WHERE id = 1;
+UPDATE accounts SET balance = 20 WHERE id = 1;
+COMMIT;`,
+            lang: "sql",
+            note: "REPEATABLE READ gives the same error for this pattern. SERIALIZABLE additionally stops write skew, but only if every code path that can fail with 40001 retries."
+          },
+          {
+            text: "Compare the four fixes and decide. Open the isolation-timeline simulation above, choose Lost update, and try each fix at each level. Write down for each: where does a session wait, where does it fail, and what must the application do?",
+            note: "Atomic UPDATE: no wait beyond the row lock, no retry, limited to simple arithmetic. FOR UPDATE: waits (blocking), no retry, risk of deadlock and long lock hold. Version column: no wait, retry on conflict, best when conflicts are rare. SERIALIZABLE: no wait for reads, retry on 40001, the only option that also covers write skew."
+          }
+        ],
+        hints: [
+          { label: "Which fix when?", body: "Start with the simplest that fits: if the change is arithmetic or a state transition, write it as one UPDATE with a WHERE guard (UPDATE ... SET status = 'PAID' WHERE id = :id AND status = 'PENDING'). If you must read, decide in application code and write back, lock with FOR UPDATE when conflicts are frequent and transactions are short, use a version column when conflicts are rare or the 'think time' is long (user edits a form). Use SERIALIZABLE when the invariant spans several rows and you can afford a retry loop." },
+          { label: "Retrying in Spring Boot", body: "The retry must wrap the whole transaction, not a statement inside it, so put the retry (for example @Retryable) on a method that is outside the @Transactional boundary and make the transactional method safe to run again. A 40001 is translated to a subtype of ConcurrencyFailureException; JPA @Version conflicts surface as ObjectOptimisticLockingFailureException. Cap the attempts and add a small random back-off." }
+        ],
+        solution: null
+      },
+      {
+        num: 4, title: "A job queue with FOR UPDATE SKIP LOCKED",
+        goal: "Let two workers claim rows from the same table at the same time without waiting for each other and without processing the same row twice. This is the core of outbox pollers and database-backed job queues.",
+        setup: {
+          desc: "Create a small jobs table with ten pending rows. Re-run the reset before experiments where noted.",
+          steps: [
+            { text: "Create and seed the table:", code:
+`CREATE TABLE IF NOT EXISTS jobs (
+  id         SERIAL PRIMARY KEY,
+  payload    TEXT NOT NULL,
+  status     VARCHAR(20) NOT NULL DEFAULT 'NEW',
+  worker     TEXT,
+  claimed_at TIMESTAMPTZ
+);
+
+INSERT INTO jobs (payload)
+SELECT 'job-' || g FROM generate_series(1, 10) g;`, lang: "sql" },
+            { text: "Reset:", code: "UPDATE jobs SET status = 'NEW', worker = NULL, claimed_at = NULL;", lang: "sql" }
+          ]
+        },
+        explore: [
+          {
+            text: "Start with the naive approach. Worker A claims two rows with a plain FOR UPDATE and keeps the transaction open. Then worker B runs the same query.",
+            predict: { ask: "Worker A holds locks on jobs 1 and 2 in an open transaction. Worker B runs the same SELECT ... LIMIT 2 FOR UPDATE. Does B get jobs 3 and 4, an empty result, or does it wait?", answer: "It waits. B scans in id order, reaches job 1, which A has locked, and blocks until A commits or rolls back. The workers are effectively serialised, and once A releases, B could even pick the same jobs if A did not mark them as taken." },
+            code:
+`-- Worker A
+BEGIN;
+SELECT id, payload FROM jobs
+WHERE status = 'NEW' ORDER BY id LIMIT 2
+FOR UPDATE;
+
+-- Worker B (hangs)
+BEGIN;
+SELECT id, payload FROM jobs
+WHERE status = 'NEW' ORDER BY id LIMIT 2
+FOR UPDATE;`,
+            lang: "sql",
+            note: "Check pg_stat_activity: B shows wait_event_type = Lock. Now ROLLBACK in A, let B return, then ROLLBACK in B."
+          },
+          {
+            text: "Add SKIP LOCKED. Repeat the experiment: A claims two rows and stays open, B asks for two rows.",
+            predict: { ask: "Same two workers, but the query ends with FOR UPDATE SKIP LOCKED. What does B return, and how long does it take?", answer: "Jobs 3 and 4, immediately. SKIP LOCKED makes the scan silently pass over rows another transaction has locked instead of waiting for them." },
+            code:
+`-- Worker A
+BEGIN;
+SELECT id, payload FROM jobs
+WHERE status = 'NEW' ORDER BY id LIMIT 2
+FOR UPDATE SKIP LOCKED;
+
+-- Worker B (returns at once)
+BEGIN;
+SELECT id, payload FROM jobs
+WHERE status = 'NEW' ORDER BY id LIMIT 2
+FOR UPDATE SKIP LOCKED;`,
+            lang: "sql",
+            note: "Disjoint batches, no blocking. Roll both sessions back before the next step."
+          },
+          {
+            text: "Claim and mark in one statement so the claim is durable. Run this in both sessions, one after the other (each runs in autocommit mode).",
+            code:
+`UPDATE jobs SET status = 'RUNNING',
+  worker = 'worker-A', claimed_at = now()
+WHERE id IN (
+  SELECT id FROM jobs
+  WHERE status = 'NEW' ORDER BY id LIMIT 3
+  FOR UPDATE SKIP LOCKED
+)
+RETURNING id, payload;`,
+            lang: "sql",
+            note: "Change worker-A to worker-B in the second session. The RETURNING rows never overlap. The lock only lives for the statement; the status column is what protects the row afterwards."
+          },
+          {
+            text: "Verify that no job went to two workers, then see what a crashed worker leaves behind: a job stuck in RUNNING.",
+            code:
+`SELECT worker, count(*), array_agg(id ORDER BY id)
+FROM jobs WHERE status = 'RUNNING'
+GROUP BY worker;`,
+            lang: "sql",
+            note: "Each id appears under exactly one worker. If worker-A died now, its three jobs would stay RUNNING forever; the next step fixes that."
+          },
+          {
+            text: "Add a reaper that returns stale claims to the queue. In production the timeout is minutes; here we wait two seconds.",
+            code:
+`SELECT pg_sleep(2);
+
+UPDATE jobs SET status = 'NEW', worker = NULL
+WHERE status = 'RUNNING'
+  AND claimed_at < now() - interval '1 second'
+RETURNING id;`,
+            lang: "sql",
+            note: "This gives at-least-once processing: a slow (not dead) worker may finish a job that was already re-queued, so handlers must be idempotent."
+          }
+        ],
+        hints: [
+          { label: "Where this pattern is used", body: "Outbox pollers (read unsent events and publish them), email/notification queues, scheduled-job runners, and batch partitioning by several workers. It avoids a separate broker when volume is modest and you want the claim to be atomic with other database work." },
+          { label: "Limits of SKIP LOCKED", body: "PostgreSQL documents SKIP LOCKED as giving an inconsistent view of the table: fine for queue-like tables, wrong for general queries. Strict ordering across workers is not guaranteed, and a hot queue table needs an index on (status, id) plus regular vacuum because of constant updates. If you need throughput far beyond what one table can give or fan-out to many consumers, use a real broker (Kafka, RabbitMQ). NOWAIT is the sibling option that errors instead of waiting." }
+        ],
+        solution: null
       }
     ],
     refs: [
       { type: "Postgres docs", name: "Transaction Isolation", url: "https://www.postgresql.org/docs/current/transaction-iso.html", desc: "All four levels with Postgres-specific behaviour. Note: Read Uncommitted behaves as Read Committed in Postgres." },
       { type: "Postgres docs", name: "Explicit Locking", url: "https://www.postgresql.org/docs/current/explicit-locking.html", desc: "SELECT FOR UPDATE, FOR SHARE, NOWAIT, SKIP LOCKED. SKIP LOCKED is the key pattern for banking job queues." },
+      { type: "Postgres docs", name: "MVCC Introduction", url: "https://www.postgresql.org/docs/current/mvcc-intro.html", desc: "Why readers do not block writers: several row versions and snapshots." },
+      { type: "Postgres wiki", name: "Serializable Snapshot Isolation (SSI)", url: "https://wiki.postgresql.org/wiki/SSI", desc: "How PostgreSQL implements Serializable and why you must retry on 40001." },
+      { type: "MySQL docs", name: "InnoDB Locking", url: "https://dev.mysql.com/doc/refman/8.0/en/innodb-locking.html", desc: "Record, gap and next-key locks; read this to see how InnoDB's Repeatable Read differs from PostgreSQL's." },
       { type: "DDIA", name: "Chapter 7 — Transactions", url: null, desc: "Write skew and serialization anomalies. The doctors-on-call example parallels banking balance checks directly." }
     ],
+    qa: [
+      { q: "PostgreSQL defaults to Read Committed and MySQL InnoDB to Repeatable Read. What actually differs?", a: `<p>PostgreSQL Read Committed takes a new snapshot per statement. InnoDB Repeatable Read keeps one snapshot for plain (consistent) reads, but locking reads and writes (UPDATE, DELETE, SELECT ... FOR UPDATE) operate on the latest committed data and take next-key locks (a record lock plus a gap lock) that block inserts into the scanned range. So InnoDB uses locks to stop phantoms for locking reads, at the price of more blocking and gap-lock deadlocks, and an UPDATE after a concurrent commit simply proceeds on the new row. PostgreSQL's Repeatable Read is pure snapshot isolation and instead raises 40001 when you try to update a row that changed after your snapshot. Same name, different guarantees: never port isolation assumptions between engines.</p>` },
+      { q: "Name the five anomalies and say which PostgreSQL level prevents each.", a: `<p>Dirty read (seeing uncommitted data): never possible in PostgreSQL, since Read Uncommitted behaves as Read Committed. Non-repeatable read and phantom: possible at Read Committed, prevented at Repeatable Read (PostgreSQL's snapshot is stricter than the SQL standard) and Serializable. Lost update: possible at Read Committed unless you use an atomic update, lock or version; at Repeatable Read and Serializable the second writer gets 40001. Write skew: allowed at Repeatable Read, prevented only by Serializable (or by locking the rows you read).</p>` },
+      { q: "A balance update loses a concurrent withdrawal. Give four fixes and their trade-offs.", a: `<p>(1) Atomic UPDATE (<code>SET balance = balance - x WHERE ... AND balance >= x</code>): simplest, no retry, but limited to what one statement can express. (2) <code>SELECT ... FOR UPDATE</code>: pessimistic, works for any logic, but writers queue and long transactions invite deadlocks. (3) Version column: optimistic, no lock during think time, but conflicts cost a retry, so it suits low contention. (4) Repeatable Read or Serializable with retry on 40001: the database detects the conflict, you pay with a retry loop, and Serializable also covers write skew.</p>` },
+      { q: "Why does a unique index prevent duplicate rows from two concurrent INSERTs even at Read Committed?", a: `<p>Uniqueness is checked against the index, not against your snapshot. When the second inserter finds an entry from a transaction that has not finished, it waits for that transaction: if it commits, the second insert fails with a unique violation (23505); if it rolls back, the second insert proceeds. This holds at every isolation level, which is why 'SELECT to check, then INSERT' is racy but a UNIQUE constraint is not. Use <code>INSERT ... ON CONFLICT DO NOTHING</code> when a duplicate is an expected outcome.</p>` },
+      { q: "How do you avoid deadlocks, and what does PostgreSQL do when one happens?", a: `<p>A deadlock needs a cycle of waits, so remove the cycle: always acquire locks in the same order (for example <code>SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE</code> before updating), keep transactions short, and lock everything you need up front. PostgreSQL detects a cycle after <code>deadlock_timeout</code> (1 second by default), aborts one transaction with 40P01 and lets the other continue. Retry on 40P01 is a safety net, not a design.</p>` },
+      { q: "What is SELECT ... FOR UPDATE SKIP LOCKED for, and what does it give up?", a: `<p>It lets several workers take disjoint batches from a queue-like table without waiting on each other: rows locked by another transaction are skipped instead of blocking. It is the basis of outbox pollers and DB-backed job queues. What you give up: a consistent view of the table (workers may see different subsets, so ordering across workers is not strict), and you need a status column plus a reaper for crashed workers, so delivery is at-least-once and handlers must be idempotent.</p>` },
+      { q: "Optimistic versus pessimistic locking: how do you choose?", a: `<p>Pessimistic locking (FOR UPDATE) blocks competing writers, so it is predictable when conflicts are frequent and transactions are short, but it holds locks and can deadlock. Optimistic locking (version column or @Version) holds nothing while the user or service works and detects conflicts at write time, so it scales when conflicts are rare and the work between read and write is long, but each conflict is wasted work plus a retry. A high conflict rate turns optimistic into a retry storm; a long lock hold turns pessimistic into a queue.</p>` },
+      { q: "Explain write skew with a banking example and how to prevent it.", a: `<p>Two accounts of one customer must keep a combined balance of at least zero. Two transactions each read the sum (200) and each withdraw 150 from a different account. They write different rows, so no row lock conflicts, and under snapshot isolation both commit: the sum is -100. Prevent it with Serializable (PostgreSQL aborts one with 40001), by locking the rows you only read (<code>SELECT ... FOR UPDATE</code> on both accounts), or by turning the rule into something the database enforces (a constraint or a single summary row that both transactions update).</p>` },
+      { q: "A Spring service catches 40001 and retries the failing SQL statement. Why is that wrong?", a: `<p>After a serialization failure the whole transaction is aborted and every earlier read in it is invalid, because the decisions were based on a snapshot that conflicted. The only correct response is to roll back and re-run the entire transaction from the start, re-reading its inputs. In Spring that means the retry sits outside the @Transactional method boundary, the method is safe to re-execute (no non-transactional side effects before commit), and attempts are capped with a short randomised back-off.</p>` }
+    ],
     checklist: [
-      "Demonstrated non-repeatable read under READ COMMITTED with two live sessions",
-      "Confirmed REPEATABLE READ prevents the same anomaly",
-      "Reliably reproduced a deadlock and observed the error message",
-      "Inspected the deadlock in pg_locks before Postgres resolved it",
-      "Fixed the deadlock using consistent lock ordering — verified with concurrent test",
-      "Can explain all four isolation levels and their anomalies from memory"
+      "Demonstrated a non-repeatable read at READ COMMITTED and its absence at REPEATABLE READ with two live sessions",
+      "Can name the five anomalies and which PostgreSQL isolation level prevents each (including that dirty reads never occur)",
+      "Reproduced a lost update and fixed it with an atomic UPDATE, FOR UPDATE, a version column and SERIALIZABLE with retry",
+      "Can compare the four fixes by where they wait, where they fail and what the application must do",
+      "Reliably reproduced a deadlock, inspected it in pg_locks and fixed it with consistent lock ordering",
+      "Ran two workers on FOR UPDATE SKIP LOCKED and verified no job was claimed twice",
+      "Can explain write skew and why only Serializable (or locking the rows you read) prevents it"
     ]
   }
 

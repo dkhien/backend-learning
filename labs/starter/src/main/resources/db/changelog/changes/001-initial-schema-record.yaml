@@ -1,0 +1,22 @@
+# changeSet 001: marks the existing accounts + transactions tables as known to Liquibase.
+# This uses a "preconditions" approach — it only runs if the table already exists,
+# confirming we seeded correctly in Week 1. It does NOT create any tables.
+#
+# After this changeSet, Liquibase knows about the existing schema.
+# Week 2 lab: ADD your own changeSets below this one.
+
+databaseChangeLog:
+  - changeSet:
+      id: 001-confirm-existing-schema
+      author: lab-setup
+      comment: "Confirms the Week 1 seeded schema is present. Does not create tables."
+      preConditions:
+        - onFail: HALT
+          tableExists:
+            tableName: accounts
+        - tableExists:
+            tableName: transactions
+      changes:
+        - sql:
+            sql: "SELECT 1"
+            comment: "No-op — just confirms schema exists and records this changeSet"

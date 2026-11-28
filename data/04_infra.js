@@ -179,6 +179,566 @@ volumes:
   },
 
   {
+    id: "infra-w9b", num: "Week 9b", module: "infra",
+    title: "Kubernetes: the big picture",
+    subtitle: "Pods, ReplicaSets, Deployments, Services, Ingress and config: what each is for and how labels tie them together",
+    hours: 8, tagClasses: ["tag-infra","tag-time"], tagLabels: ["Cloud/K8s","~8 hours"],
+    ddia: null,
+    objectives: [
+      "Explain the control loop in plain words: you declare desired state, the API server stores it, controllers reconcile, the scheduler places Pods, the kubelet runs them",
+      "Show with kubectl why a bare Pod is not recreated but a Pod owned by a ReplicaSet is",
+      "Perform a Deployment rolling update and rollback, and point at the two ReplicaSets that make it work",
+      "Expose Pods with a Service, break its <span class=\"term\" data-def=\"A query over labels, e.g. app=web. Services and ReplicaSets find their Pods this way.\">label selector</span> on purpose and find the fault with kubectl get endpoints",
+      "Route two URL paths to two Services through an Ingress and explain why the ingress controller is a separate component",
+      "Inject settings with a ConfigMap and a Secret, and explain why a Secret is not encrypted by default",
+      "Say what StatefulSet, Job/CronJob, DaemonSet and PersistentVolumeClaim are for without confusing them with a Deployment"
+    ],
+    story: "Your team runs the payment API as three containers started by a script on two VMs. At 02:00 one VM reboots: two containers are gone and nobody restarts them until a customer complains. The next morning's fix is a hand-run loop of docker stop / docker run, and for two minutes half the traffic hits a container that is still starting. The load balancer still lists the dead container's IP. Kubernetes turns all three chores into someone else's continuous job: keep N copies alive, replace them gradually, and keep one stable address in front of whichever copies exist right now.",
+    intuition: {
+      analogy: "A thermostat. You do not tell it \"run the heater for ten minutes\"; you set 21 °C once. It keeps measuring the room and switches the heater on or off to close the gap. If someone opens a window, it simply reads a lower temperature next time; it never needed a \"window opened\" event. Kubernetes works the same way: you write down the target (\"3 copies of payments:1.4.1, reachable as <code>payments</code>\") and small control loops keep comparing reality with that target and closing the gap. Pods are the radiators: replaceable parts. What matters is the room.",
+      breaks: "A thermostat controls one number with one heater. Kubernetes has many controllers, each owning one kind of object, cooperating only through the API server, so two of them can fight (an autoscaler and a Git repo both setting replicas). Correction is not instant: Pods must be scheduled, images pulled, readiness passed. And the loop only fixes what it can observe: if your app is Running but returning errors, nothing happens unless a probe (Week 10) tells Kubernetes."
+    },
+    viz: ["k8s-cluster", "k8s-request"],
+    terms: [
+      { term: "Desired state (manifest)", def: "A YAML description of an object: what you want, not the steps to get there. <code>kubectl apply</code> sends it to the API server.", analogy: "the thermostat setting" },
+      { term: "API server & etcd", def: "The API server is the only front door: kubectl and every component read and write objects through it. It stores them in etcd, a consistent key-value store. It does not start containers itself." },
+      { term: "Controller", def: "A loop that watches one kind of object and makes reality match its spec. <strong>Level-triggered</strong>: each pass looks at the current state, not at the events it may have missed, so a lost event or a restart is corrected on the next pass.", analogy: "the thermostat itself" },
+      { term: "Scheduler & kubelet", def: "The scheduler picks a node for each new Pod (enough free CPU/memory for its requests, matching constraints). The kubelet, an agent on every node, starts the Pod's containers and reports their status." },
+      { term: "Pod", def: "The smallest unit Kubernetes runs: one or more containers sharing one IP and volumes, always on one node. Disposable: a replacement has a new name and a new IP.", analogy: "a radiator: a replaceable part" },
+      { term: "ReplicaSet", def: "Keeps a fixed number of Pods matching its label selector running. It only counts: it creates or deletes Pods and never updates existing ones." },
+      { term: "Deployment", def: "Owns ReplicaSets. Changing the Pod template creates a new ReplicaSet and moves Pods from old to new gradually (rolling update, bounded by maxSurge and maxUnavailable). Old ReplicaSets are kept at 0 replicas, so rollback is just scaling one back up." },
+      { term: "Labels & selectors", def: "Labels are key/value tags on objects (<code>app=payments</code>); selectors are queries over them. They are the glue: a ReplicaSet counts its Pods by selector, a Service finds its Pods by selector. A typo breaks the link silently.", analogy: "name badges and a guest list" },
+      { term: "Service", def: "A stable virtual IP and DNS name (<code>payments.shop.svc.cluster.local</code>) that load-balances to the Ready Pods matching its selector. Types: ClusterIP (internal, default), NodePort (a port on every node), LoadBalancer (an external load balancer from the cloud)." },
+      { term: "Endpoints", def: "The live list of Pod IP:port pairs behind a Service, kept up to date by a controller (stored as EndpointSlices). Empty endpoints = traffic has nowhere to go. Your first check when \"the Service does not work\"." },
+      { term: "Ingress + controller", def: "An Ingress is a set of HTTP routing rules (host + path → Service). On its own it does nothing: an ingress controller (ingress-nginx, Traefik, a cloud controller) watches Ingress objects and configures a real proxy. The newer Gateway API is the successor built on the same idea." },
+      { term: "ConfigMap & Secret", def: "ConfigMap: non-secret settings, injected as env vars or files. Secret: the same mechanism for credentials, but values are only base64-encoded; RBAC and encryption at rest must protect them. Env vars are read once, when the container starts." },
+      { term: "Namespace", def: "A scope for names and the unit for access control (RBAC) and resource quotas. Two namespaces can each have a Service called <code>web</code>. Nodes and PersistentVolumes are cluster-wide, not namespaced." },
+      { term: "Probes, resources, HPA", def: "Coming next, built on this week. Readiness decides whether a Pod is in the Service endpoints (no restart); liveness restarts a stuck container; startup protects slow starts (Week 10). Resource requests drive scheduling and limits cap usage; the HorizontalPodAutoscaler changes a Deployment's replicas from metrics (Week 11)." },
+      { term: "StatefulSet", def: "Know the name: like a Deployment, but each Pod gets a stable name (db-0, db-1), its own persistent volume and ordered start/stop. For databases and brokers you run yourself." },
+      { term: "Job / CronJob", def: "Know the name: runs Pods to completion (a batch import, a one-off migration), retrying failures up to a limit. A CronJob creates Jobs on a schedule." },
+      { term: "DaemonSet", def: "Know the name: exactly one Pod on every (matching) node, for node-level agents such as log shippers, metrics collectors and network plugins." },
+      { term: "PV / PVC", def: "Know the name: a PersistentVolumeClaim is a Pod's request for storage (\"10Gi, ReadWriteOnce\"); a PersistentVolume is the actual disk, usually created on demand by a StorageClass. The data outlives the Pod." }
+    ],
+    setup: {
+      desc: "All labs this week run on minikube (the same local cluster Weeks 10–13 use) with kubectl. They use small public images, so you do not need your own app yet. If minikube is already installed, skip to the second step.",
+      steps: [
+        {
+          text: "Install minikube and kubectl. Docker Desktop (or another container runtime) must be running.",
+          os_tabs: [
+            { os: "macOS", lang: "bash", code: "brew install minikube kubectl" },
+            { os: "Linux", lang: "bash", code:
+`curl -LO https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+sudo install minikube-linux-amd64 /usr/local/bin/minikube
+K8S=$(curl -Ls https://dl.k8s.io/release/stable.txt)
+curl -LO "https://dl.k8s.io/release/$K8S/bin/linux/amd64/kubectl"
+sudo install -m 0755 kubectl /usr/local/bin/kubectl` },
+            { os: "Windows", lang: "bash", code:
+`winget install Kubernetes.minikube
+winget install Kubernetes.kubectl` }
+          ]
+        },
+        {
+          text: "Start a cluster and check that the node is Ready:",
+          code:
+`minikube start
+kubectl get nodes`,
+          lang: "bash"
+        },
+        {
+          text: "Keep two terminals open. Most labs ask you to watch (kubectl get … -w) in one terminal while you act in the other."
+        }
+      ]
+    },
+    labs: [
+      {
+        num: 1, title: "Bare Pod vs ReplicaSet: who brings it back?",
+        goal: "Delete a Pod you created directly, then delete one owned by a ReplicaSet, and see that only an owner with a desired count brings Pods back.",
+        explore: [
+          {
+            text: "Create a bare Pod (no owner) and wait until it is Running.",
+            code:
+`kubectl run bare --image=nginx:1.27
+kubectl get pods -w`,
+            lang: "bash",
+            note: "kubectl run creates exactly one Pod object. Press Ctrl+C once STATUS is Running."
+          },
+          {
+            text: "Delete it, then list Pods again.",
+            predict: {
+              ask: "Will Kubernetes start a replacement for <code>bare</code>?",
+              answer: "No. Nothing owns this Pod, so no controller has a desired count that is now violated. The scheduler and kubelet only act on Pods that exist. A node failure would lose it the same way, which is why production workloads never use bare Pods."
+            },
+            code:
+`kubectl delete pod bare
+kubectl get pods`,
+            lang: "bash"
+          },
+          {
+            text: "Save this ReplicaSet as <code>rs.yaml</code>. The selector and the template labels match: that is how the ReplicaSet recognises its Pods.",
+            code:
+`apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: rs-demo
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: rs-demo
+  template:
+    metadata:
+      labels:
+        app: rs-demo
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.27`,
+            lang: "yaml"
+          },
+          {
+            text: "Apply it and check who owns the Pods.",
+            code:
+`kubectl apply -f rs.yaml
+kubectl get rs,pods -l app=rs-demo
+kubectl get pods -l app=rs-demo \\
+  -o 'custom-columns=NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name'`,
+            lang: "bash",
+            note: "Each Pod carries an ownerReference pointing to rs-demo. Deleting the owner also deletes the Pods it owns (garbage collection)."
+          },
+          {
+            text: "In terminal 2 start the watch (first command); in terminal 1 delete one of the three Pods (second command).",
+            predict: {
+              ask: "How many Pods will the watch show a few seconds after the delete, and what is different about one of them?",
+              answer: "Still three. The ReplicaSet controller sees 2 where it wants 3 and creates a new Pod: a new random name suffix, an AGE of a few seconds and usually a new IP. Nobody restarted the old Pod; it is gone and a new one took its place."
+            },
+            code:
+`kubectl get pods -l app=rs-demo -w
+kubectl delete pod <one-rs-demo-pod>`,
+            lang: "bash"
+          },
+          {
+            text: "Scale up, then down, and watch the controller do the work.",
+            code:
+`kubectl scale rs rs-demo --replicas=5
+kubectl scale rs rs-demo --replicas=2`,
+            lang: "bash",
+            note: "Scaling only changes spec.replicas; the controller does the rest. When scaling down it prefers to delete Pods that are not yet scheduled, running or ready."
+          },
+          {
+            text: "Change the image in rs.yaml from nginx:1.27 to nginx:1.26 and apply it again. Then check which image each Pod runs.",
+            predict: {
+              ask: "Do the running Pods switch to nginx:1.26?",
+              answer: "No. A ReplicaSet only keeps the count right; it never modifies existing Pods. Delete one Pod and only its replacement gets 1.26, so you now run a mix. Updating Pods safely is exactly what a Deployment adds on top (Lab 2)."
+            },
+            code:
+`kubectl apply -f rs.yaml
+kubectl get pods -l app=rs-demo \\
+  -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image'`,
+            lang: "bash"
+          },
+          {
+            text: "Clean up.",
+            code: "kubectl delete rs rs-demo",
+            lang: "bash",
+            note: "The Pods are deleted too, because the ReplicaSet owns them."
+          }
+        ],
+        hints: [
+          { label: "Pod stuck in Pending or ImagePullBackOff", body: "Run <code>kubectl describe pod &lt;name&gt;</code> and read Events at the bottom. ImagePullBackOff usually means a typo in the image name or no internet access from minikube; Pending usually means the node is out of CPU or memory (try <code>minikube start --memory=4096</code>)." },
+          { label: "What if a bare Pod has the same labels as a ReplicaSet?", body: "The ReplicaSet adopts it: an ownerless Pod whose labels match the selector is counted and gets an ownerReference. If that makes the count too high, the ReplicaSet deletes a Pod. Labels are powerful glue; keep them unique per app." }
+        ],
+        solution: null
+      },
+      {
+        num: 2, title: "Deployment: rolling update, a bad release, and rollback",
+        goal: "Roll a Deployment from one image to another while watching its two ReplicaSets, then ship a broken image and undo it with kubectl rollout.",
+        explore: [
+          {
+            text: "Create a Deployment with three replicas and look at what it created.",
+            code:
+`kubectl create deployment web --image=nginx:1.26 --replicas=3
+kubectl rollout status deployment/web
+kubectl get deploy,rs,pods -l app=web`,
+            lang: "bash",
+            note: "One Deployment, one ReplicaSet named web-&lt;hash&gt;, three Pods named web-&lt;hash&gt;-&lt;suffix&gt;. The hash is the pod-template-hash label: it identifies the version of the Pod template. kubectl create deployment names the container after the image, here nginx."
+          },
+          {
+            text: "In terminal 2, watch the ReplicaSets.",
+            code: "kubectl get rs -l app=web -w",
+            lang: "bash"
+          },
+          {
+            text: "In terminal 1, change the image.",
+            predict: {
+              ask: "How many ReplicaSets will exist when the rollout finishes, and how many Pods will each have?",
+              answer: "Two. The new one (new hash) ends at 3, the old one at 0. The old ReplicaSet is not deleted: it is the rollback target (a Deployment keeps up to revisionHistoryLimit old ones, default 10). In the watch you saw them move in small steps: new up, old down."
+            },
+            code:
+`kubectl set image deployment/web nginx=nginx:1.27
+kubectl rollout status deployment/web`,
+            lang: "bash"
+          },
+          {
+            text: "Look at the revision history and the update strategy.",
+            code:
+`kubectl rollout history deployment/web
+kubectl describe deployment web | grep RollingUpdateStrategy`,
+            lang: "bash",
+            note: "Defaults: 25% max surge and 25% max unavailable. With 3 replicas that becomes 1 extra Pod allowed and 0 Pods allowed to be missing (surge rounds up, unavailable rounds down), so capacity never drops during the rollout."
+          },
+          {
+            text: "Ship a broken release: an image tag that does not exist.",
+            predict: {
+              ask: "Will users see errors while this broken rollout is in progress?",
+              answer: "No. One new Pod is created and fails with ErrImagePull, then ImagePullBackOff, so it never becomes Ready. Because max unavailable rounds to 0, the Deployment removes no old Pod until a new one is Ready, so the three nginx:1.27 Pods keep serving. rollout status gives up after 60 s; after progressDeadlineSeconds (default 600 s) the Deployment reports ProgressDeadlineExceeded, but it does not roll back by itself."
+            },
+            code:
+`kubectl set image deployment/web nginx=nginx:1.27-typo
+kubectl rollout status deployment/web --timeout=60s
+kubectl get pods -l app=web`,
+            lang: "bash"
+          },
+          {
+            text: "Roll back and confirm which ReplicaSet is active again.",
+            code:
+`kubectl rollout undo deployment/web
+kubectl rollout status deployment/web
+kubectl get rs -l app=web`,
+            lang: "bash",
+            note: "undo restores the previous Pod template. Its ReplicaSet still exists, so it stays (or is scaled back) at 3 and the broken one goes to 0. Keep this Deployment: Lab 3 uses it."
+          },
+          {
+            text: "Try to change the Deployment's Pods through its ReplicaSet and watch what happens.",
+            code:
+`kubectl get rs -l app=web
+kubectl scale rs <active-web-rs> --replicas=6
+kubectl get rs -l app=web`,
+            lang: "bash",
+            note: "The count snaps back to 3 within moments: the Deployment owns the ReplicaSet and overwrites the change on its next reconcile. Always change the owner (the Deployment), never the owned object."
+          }
+        ],
+        hints: [
+          { label: "set image says it cannot find the container", body: "The part before = is the container name, not the Deployment name. List it with <code>kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[*].name}'</code>." },
+          { label: "Make rollout history readable", body: "Annotate after each change so history shows a reason: <code>kubectl annotate deployment/web kubernetes.io/change-cause='nginx 1.27'</code>. The old <code>--record</code> flag is deprecated." }
+        ],
+        solution: null
+      },
+      {
+        num: 3, title: "Service and labels: stable address, broken selector",
+        goal: "Put a Service in front of the Lab 2 Pods, prove its address survives Pod replacement, then break the selector and the port on purpose and find each fault with kubectl get endpoints.",
+        explore: [
+          {
+            text: "Expose the Deployment and compare the Service with its Pods.",
+            code:
+`kubectl expose deployment web --port=80 --target-port=80
+kubectl get svc web
+kubectl get endpoints web
+kubectl get pods -l app=web -o wide`,
+            lang: "bash",
+            note: "The Service got a ClusterIP that stays the same for its whole life. Endpoints list exactly the IPs of the Ready Pods shown by -o wide. Recent kubectl versions may warn that v1 Endpoints is deprecated in favour of EndpointSlices; for reading, <code>kubectl get endpointslices -l kubernetes.io/service-name=web</code> shows the same list."
+          },
+          {
+            text: "Call the Service by name from a throwaway Pod inside the cluster.",
+            code:
+`kubectl run client --rm -it --restart=Never \\
+  --image=busybox:1.36 -- wget -qO- -T 3 http://web`,
+            lang: "bash",
+            note: "Cluster DNS resolves <code>web</code> (full name web.default.svc.cluster.local) to the ClusterIP. You should see the nginx welcome page HTML."
+          },
+          {
+            text: "Delete one Pod, wait for its replacement, then compare again.",
+            predict: {
+              ask: "Which of these changed: the Pod IPs, the Service ClusterIP, the endpoints list?",
+              answer: "The replacement Pod has a new IP, so the endpoints list changed on its own. The ClusterIP and the DNS name did not. Clients only ever talk to the Service, which is why Pod IPs never belong in configuration."
+            },
+            code:
+`kubectl delete pod <one-web-pod>
+kubectl get pods -l app=web -o wide
+kubectl get svc web
+kubectl get endpoints web`,
+            lang: "bash"
+          },
+          {
+            text: "Break the selector with a one-letter typo and call the Service again.",
+            predict: {
+              ask: "The Pods are untouched and healthy. What does the request do now?",
+              answer: "It fails: endpoints show &lt;none&gt;, so the Service has nowhere to send traffic. Depending on the network setup you see \"Connection refused\" or a timeout. Nothing in the Pod logs looks wrong, which is why <code>kubectl get endpoints</code> is the first check when a Service \"does not work\"."
+            },
+            code:
+`kubectl patch svc web -p '{"spec":{"selector":{"app":"wbe"}}}'
+kubectl get endpoints web
+kubectl run client --rm -it --restart=Never \\
+  --image=busybox:1.36 -- wget -qO- -T 3 http://web`,
+            lang: "bash"
+          },
+          {
+            text: "Fix the selector, then break the port instead and call the Service again (same client command).",
+            predict: {
+              ask: "Endpoints are back, but now with port 8081. Will the request work?",
+              answer: "No. The selector matches, so endpoints are listed, but nginx listens on 80 and nothing accepts connections on 8081: connection refused. Non-empty endpoints plus a failing request point to a port mismatch (targetPort vs the port the process listens on) or an app that listens only on 127.0.0.1."
+            },
+            code:
+`kubectl patch svc web -p '{"spec":{"selector":{"app":"web"}}}'
+kubectl patch svc web \\
+  -p '{"spec":{"ports":[{"port":80,"targetPort":8081}]}}'
+kubectl get endpoints web`,
+            lang: "bash",
+            note: "Repair it with the same patch and targetPort 80 before the next step."
+          },
+          {
+            text: "Take one Pod out of the app by changing its label.",
+            predict: {
+              ask: "What happens to the relabelled Pod, and how many Pods with app=web will exist?",
+              answer: "The Pod keeps running but no longer matches either selector. The Service drops it from the endpoints and the ReplicaSet stops counting it, so it creates a replacement: three app=web Pods plus one orphan with app=debug. Teams use this to pull a misbehaving Pod out of traffic and debug it live. Delete it afterwards with <code>kubectl delete pod -l app=debug</code>."
+            },
+            code:
+`kubectl label pod <one-web-pod> app=debug --overwrite
+kubectl get pods -L app
+kubectl get endpoints web`,
+            lang: "bash"
+          },
+          {
+            text: "Know the three Service types. You used ClusterIP; each type builds on the previous one (a LoadBalancer Service also gets a NodePort and a ClusterIP).<table class=\"compare-table\"><thead><tr><th>Type</th><th>Reachable from</th><th>Typical use</th><th>Cost / catch</th></tr></thead><tbody><tr><td><strong>ClusterIP</strong> (default)</td><td>Inside the cluster only</td><td>Service-to-service calls</td><td>Needs port-forward or an Ingress to reach from outside</td></tr><tr><td><strong>NodePort</strong></td><td>Every node's IP, on a port in 30000–32767</td><td>Labs, or behind your own external load balancer</td><td>Exposes nodes directly; awkward port range</td></tr><tr><td><strong>LoadBalancer</strong></td><td>An external IP from the cloud provider</td><td>Exposing one service publicly, e.g. the ingress controller itself</td><td>One billed cloud load balancer per Service; on minikube needs <code>minikube tunnel</code></td></tr></tbody></table>",
+            note: "For HTTP the usual answer is Lab 4: one LoadBalancer in front of an ingress controller, then host/path rules to many ClusterIP Services."
+          }
+        ],
+        hints: [
+          { label: "Endpoints are empty but the labels look identical", body: "Compare exactly: <code>kubectl get svc web -o jsonpath='{.spec.selector}'</code> and <code>kubectl get pods --show-labels</code>. Every selector pair must match (it is an AND). If they do, the Pods are probably not Ready: look for readiness probe failures in <code>kubectl describe pod</code>." },
+          { label: "port vs targetPort vs containerPort", body: "<code>port</code> is what clients of the Service use; <code>targetPort</code> is where the Service sends traffic on the Pod; <code>containerPort</code> in the Pod spec is mostly informational. targetPort must equal the port your process really listens on." }
+        ],
+        solution: null
+      },
+      {
+        num: 4, title: "Ingress: two paths, two Services",
+        goal: "Install an ingress controller on minikube, route /foo and /bar on one host to two different Services, and reproduce 404, 503 and 502 from the controller.",
+        setup: {
+          desc: "minikube ships the ingress-nginx controller as an addon. This installs it into the ingress-nginx namespace and waits until it is ready.",
+          steps: [
+            {
+              code:
+`minikube addons enable ingress
+kubectl -n ingress-nginx rollout status \\
+  deployment/ingress-nginx-controller --timeout=180s`,
+              lang: "bash"
+            }
+          ]
+        },
+        explore: [
+          {
+            text: "Create two small apps that answer with their own Pod name, each behind a Service on port 80.",
+            code:
+`kubectl create deployment foo --image=registry.k8s.io/serve_hostname
+kubectl create deployment bar --image=registry.k8s.io/serve_hostname
+kubectl expose deployment foo --port=80 --target-port=9376
+kubectl expose deployment bar --port=80 --target-port=9376
+kubectl get endpoints foo bar`,
+            lang: "bash",
+            note: "serve_hostname answers every HTTP request on port 9376 with the Pod's hostname, so each response tells you which Service handled it."
+          },
+          {
+            text: "Save this Ingress as <code>ingress.yaml</code>. It says: for host demo.local, paths starting with /foo go to Service foo and paths starting with /bar go to Service bar.",
+            code:
+`apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: demo
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: demo.local
+    http:
+      paths:
+      - path: /foo
+        pathType: Prefix
+        backend:
+          service:
+            name: foo
+            port:
+              number: 80
+      - path: /bar
+        pathType: Prefix
+        backend:
+          service:
+            name: bar
+            port:
+              number: 80`,
+            lang: "yaml"
+          },
+          {
+            text: "Apply it and port-forward to the controller. Leave the port-forward running and use your second terminal from here on.",
+            code:
+`kubectl apply -f ingress.yaml
+kubectl get ingress demo
+kubectl -n ingress-nginx port-forward \\
+  svc/ingress-nginx-controller 8080:80`,
+            lang: "bash",
+            note: "Port-forwarding to the controller works the same on every OS and minikube driver; <code>minikube tunnel</code> is the alternative."
+          },
+          {
+            text: "Send four requests.",
+            predict: {
+              ask: "What will each of the four requests return?",
+              answer: "/foo returns a foo-… Pod name and /bar a bar-… Pod name. /baz matches no path, and the last request carries the wrong Host (localhost), so both get 404 Not Found from the ingress controller itself: the apps never see them. Routing is decided by Host header plus path, which is why curl sends -H Host."
+            },
+            code:
+`curl -H "Host: demo.local" http://localhost:8080/foo
+curl -H "Host: demo.local" http://localhost:8080/bar
+curl -i -H "Host: demo.local" http://localhost:8080/baz
+curl -i http://localhost:8080/foo`,
+            lang: "bash"
+          },
+          {
+            text: "Break the foo Service's selector and call /foo again.",
+            predict: {
+              ask: "The Ingress rule is unchanged. What status code comes back now?",
+              answer: "503 Service Temporarily Unavailable. The rule matches and the Service exists, but it has no endpoints, so the controller has nothing to proxy to."
+            },
+            code:
+`kubectl patch svc foo -p '{"spec":{"selector":{"app":"nope"}}}'
+curl -i -H "Host: demo.local" http://localhost:8080/foo`,
+            lang: "bash"
+          },
+          {
+            text: "Restore the selector, point targetPort at a port nobody listens on, and call /foo again.",
+            predict: {
+              ask: "Endpoints exist again but point at port 9999. What does the controller return?",
+              answer: "502 Bad Gateway: the controller connects to PodIP:9999 and the connection is refused. Rule of thumb at the ingress: 404 = no rule matched, 503 = rule matched but no endpoints, 502 = endpoints exist but the upstream connection failed, 504 = the upstream was too slow."
+            },
+            code:
+`kubectl patch svc foo -p '{"spec":{"selector":{"app":"foo"}}}'
+kubectl patch svc foo \\
+  -p '{"spec":{"ports":[{"port":80,"targetPort":9999}]}}'
+curl -i -H "Host: demo.local" http://localhost:8080/foo`,
+            lang: "bash"
+          },
+          {
+            text: "Repair the port, then look at what the controller actually is.",
+            code:
+`kubectl patch svc foo \\
+  -p '{"spec":{"ports":[{"port":80,"targetPort":9376}]}}'
+kubectl -n ingress-nginx get pods,svc
+kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --tail=5`,
+            lang: "bash",
+            note: "The Ingress object is only configuration; this Deployment is the proxy that reads it, and its logs show the failed upstream connections from the previous step. The community ingress-nginx project has since been retired and no longer gets fixes; it is fine for a local lab. New production clusters usually pick a maintained controller or the Gateway API, and the ideas here (rules → Services, a separate controller) carry over unchanged."
+          }
+        ],
+        hints: [
+          { label: "Requests always return 404", body: "Check that <code>ingressClassName: nginx</code> is set and that the class exists (<code>kubectl get ingressclass</code>). A controller only handles Ingresses of its own class. Also check the Host header: without <code>-H \"Host: demo.local\"</code> no rule matches." },
+          { label: "'failed calling webhook' when applying the Ingress", body: "The controller's admission webhook was not ready yet. Wait until the rollout status command from the setup finishes, then apply again." },
+          { label: "serve_hostname does not start on your machine", body: "Use the multi-purpose test image instead: <code>kubectl create deployment foo --image=registry.k8s.io/e2e-test-images/agnhost:2.39 -- /agnhost serve-hostname</code>. It also answers on port 9376." }
+        ],
+        solution: null
+      },
+      {
+        num: 5, title: "ConfigMap, Secret and Namespace",
+        goal: "Create a namespace, feed a ConfigMap into a Deployment as env vars, see that changes need a restart, and decode a Secret to prove it is not encrypted.",
+        explore: [
+          {
+            text: "Create a namespace with a ConfigMap and a Secret in it, then try to read the ConfigMap without -n.",
+            code:
+`kubectl create namespace team-a
+kubectl -n team-a create configmap app-config \\
+  --from-literal=GREETING=hello
+kubectl -n team-a create secret generic db-cred \\
+  --from-literal=password=s3cr3t
+kubectl get configmap app-config`,
+            lang: "bash",
+            note: "The last command fails with NotFound: without -n you are in the default namespace. Names are unique per namespace, so team-b could have its own app-config."
+          },
+          {
+            text: "Run a tiny app that prints GREETING every 5 seconds, and inject the ConfigMap as env vars.",
+            code:
+`kubectl -n team-a create deployment app --image=busybox:1.36 \\
+  -- sh -c 'while true; do echo "GREETING=$GREETING"; sleep 5; done'
+kubectl -n team-a set env deployment/app --from=configmap/app-config
+kubectl -n team-a rollout status deployment/app
+kubectl -n team-a logs deploy/app --tail=3`,
+            lang: "bash",
+            note: "set env changed the Pod template, so the Deployment rolled out new Pods, and those read the ConfigMap when they started."
+          },
+          {
+            text: "Change the ConfigMap and read the logs again.",
+            predict: {
+              ask: "The ConfigMap now says bonjour. What will the running Pod print?",
+              answer: "Still hello. Env vars are copied into the container when it starts and nothing updates them later. Files mounted from a ConfigMap volume are refreshed after a delay (not when mounted with subPath), but the app must re-read them. To pick up env changes you replace the Pods."
+            },
+            code:
+`kubectl -n team-a create configmap app-config \\
+  --from-literal=GREETING=bonjour --dry-run=client -o yaml \\
+  | kubectl apply -f -
+kubectl -n team-a logs deploy/app --tail=3`,
+            lang: "bash"
+          },
+          {
+            text: "Restart the Deployment and check again.",
+            code:
+`kubectl -n team-a rollout restart deployment/app
+kubectl -n team-a rollout status deployment/app
+kubectl -n team-a logs deploy/app --tail=3`,
+            lang: "bash",
+            note: "rollout restart writes a timestamp annotation into the Pod template. That counts as a template change, so you get a normal rolling update with new Pods that print bonjour."
+          },
+          {
+            text: "Read the Secret back.",
+            predict: {
+              ask: "Is the password stored encrypted?",
+              answer: "No. The YAML shows czNjcjN0, which is just base64 for s3cr3t; anyone allowed to read Secrets in this namespace can decode it. By default Secrets are also stored unencrypted in etcd unless the cluster admin enables encryption at rest. Real protection is RBAC on who may read Secrets, encryption at rest, and often an external secret store (Week 13)."
+            },
+            code:
+`kubectl -n team-a get secret db-cred -o yaml
+kubectl -n team-a get secret db-cred \\
+  -o jsonpath='{.data.password}' | base64 -d`,
+            lang: "bash"
+          },
+          {
+            text: "Clean up everything at once.",
+            code: "kubectl delete namespace team-a",
+            lang: "bash",
+            note: "Deleting a namespace deletes everything inside it. Handy in a lab, dangerous in production, which is why RBAC usually stops developers from doing it."
+          }
+        ],
+        hints: [
+          { label: "Secret as env var or as a file?", body: "Both work: <code>env.valueFrom.secretKeyRef</code> or a <code>secret</code> volume. Files can be rotated without a restart (if the app re-reads them) and leak less easily into logs that dump the environment or into child processes." }
+        ],
+        solution: null
+      }
+    ],
+    refs: [
+      { type: "K8s docs", name: "Controllers", url: "https://kubernetes.io/docs/concepts/architecture/controller/", desc: "The control loop explained with the same thermostat example used this week." },
+      { type: "K8s docs", name: "ReplicaSet", url: "https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/", desc: "How a ReplicaSet owns and adopts Pods, and why you normally use a Deployment instead." },
+      { type: "K8s docs", name: "Deployments", url: "https://kubernetes.io/docs/concepts/workloads/controllers/deployment/", desc: "Rolling updates, maxSurge/maxUnavailable, rollout history and rollback." },
+      { type: "K8s docs", name: "Labels and Selectors", url: "https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/", desc: "Label syntax and equality- vs set-based selectors." },
+      { type: "K8s docs", name: "Service", url: "https://kubernetes.io/docs/concepts/services-networking/service/", desc: "Service types, ports, EndpointSlices and DNS names." },
+      { type: "K8s docs", name: "Debug Services", url: "https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/", desc: "The official step-by-step checklist when a Service does not answer." },
+      { type: "K8s docs", name: "Ingress", url: "https://kubernetes.io/docs/concepts/services-networking/ingress/", desc: "Ingress rules, pathType, ingress classes, and the pointer to Gateway API." },
+      { type: "K8s docs", name: "Ingress on minikube", url: "https://kubernetes.io/docs/tasks/access-application-cluster/ingress-minikube/", desc: "Official walkthrough of the minikube ingress addon used in Lab 4." },
+      { type: "K8s docs", name: "Secrets", url: "https://kubernetes.io/docs/concepts/configuration/secret/", desc: "Secret types, how they are consumed, and the safety caveats (encryption at rest, RBAC)." }
+    ],
+    qa: [
+      { q: "What happens, step by step, between kubectl apply of a Deployment and a running container?", a: "kubectl sends the object to the API server, which validates it and stores it in etcd. The Deployment controller sees it and creates a ReplicaSet; the ReplicaSet controller creates Pod objects. The scheduler assigns each Pod to a node with enough capacity for its requests, and the kubelet on that node pulls the image, starts the containers and reports status back. No component calls another directly: all of them watch and update objects through the API server, which is what lets any single component restart without breaking the system." },
+      { q: "What does level-triggered reconciliation mean, and what is the trade-off?", a: "Controllers act on the current state (the level), not on individual change events (the edge). Each pass compares desired with actual and fixes the difference, so a missed event, a controller restart or a manual change is corrected on the next pass. You pay with eventual rather than instant convergence, and two controllers that disagree about the same field will keep overwriting each other instead of failing loudly." },
+      { q: "Why should you not create Pods directly?", a: "A bare Pod has no owner: if it is deleted, evicted or its node dies, nothing recreates it, and you cannot update it in a controlled way because most of a Pod's spec is immutable. A Deployment adds a desired count, self-healing, rolling updates and rollback for a few extra lines of YAML. The exceptions are throwaway debug Pods (kubectl run --rm -it) and Pods managed by other controllers such as Jobs or StatefulSets." },
+      { q: "How does a rolling update work, and how do maxSurge and maxUnavailable trade off?", a: "Changing the Pod template makes the Deployment create a new ReplicaSet and move replicas from old to new in steps, removing old Pods only as new ones become Ready. maxSurge is how many extra Pods may exist above the desired count: it costs temporary capacity and speeds up the rollout. maxUnavailable is how many may be missing: it saves resources but reduces serving capacity. Either way both versions serve traffic during the overlap, so they must be compatible, including with the database schema (Week 12)." },
+      { q: "How does kubectl rollout undo work, and what does it not undo?", a: "It restores the previous Pod template. The old ReplicaSet was kept at 0 replicas, so it is scaled back up while the current one is scaled down, which makes rollback fast. It does not undo anything outside the Pod template: database migrations the new version ran, ConfigMap or Secret edits, or messages already published. That is why backward-compatible migrations are part of your rollback plan." },
+      { q: "A Service returns connection refused but the Pods look healthy. How do you debug it?", a: "Start with kubectl get endpoints (or EndpointSlices) for the Service. Empty means the selector matches no Ready Pod: compare the selector with kubectl get pods --show-labels and check readiness in kubectl describe pod. Non-empty endpoints mean selection works and the problem is the port: Service targetPort versus the port the process really listens on, or an app bound to 127.0.0.1. Calling the Service from a throwaway Pod in the same namespace separates cluster networking from your laptop's port-forward." },
+      { q: "ClusterIP, NodePort, LoadBalancer or Ingress: when do you use which?", a: "ClusterIP for anything only other services call; it is the default and costs nothing extra. NodePort exposes a fixed port on every node and is mostly a building block or a lab tool. LoadBalancer gives one Service its own cloud load balancer and external IP: simple, but you pay per Service. Ingress puts a single load balancer in front of an ingress controller and routes many HTTP hosts and paths to many ClusterIP Services with TLS in one place; the price is one more component to run and upgrade." },
+      { q: "What is the difference between an Ingress and an ingress controller?", a: "The Ingress is a Kubernetes object holding routing rules: host and path to a Service and port, plus TLS settings. The ingress controller is a separate program running in Pods (ingress-nginx, Traefik, a cloud provider's controller) that watches Ingress objects and configures a real proxy. Without a controller an Ingress does nothing; with several controllers, ingressClassName decides which one handles it." },
+      { q: "Is a Kubernetes Secret secure?", a: "Not by itself. Values are only base64-encoded, and etcd stores them unencrypted unless encryption at rest is configured; anyone with read access to Secrets in the namespace can see them. What a Secret gives you is a separate object type, so RBAC can restrict it more tightly than ConfigMaps, and the values stay out of images and Pod specs. Production setups add encryption at rest and often an external store such as Vault or a cloud secret manager." },
+      { q: "Why does editing a ConfigMap not change the running app?", a: "Env vars from a ConfigMap are copied when the container starts and never refreshed. Files from a ConfigMap volume are updated by the kubelet after a delay (not with subPath), but that only helps if the app re-reads them. The usual pattern is to roll the Deployment after a config change, with kubectl rollout restart or a checksum annotation in the template, so config changes go through the same safe rolling update as code." },
+      { q: "Deployment, StatefulSet, DaemonSet or Job: how do you choose?", a: "Deployment for stateless, interchangeable replicas such as a Spring Boot API. StatefulSet when each replica needs a stable identity and its own persistent volume, such as a database or a Kafka broker, at the cost of slower, ordered rollouts. DaemonSet when you need exactly one Pod per node, such as a log or metrics agent. Job or CronJob for work that runs to completion, such as a batch import or a nightly cleanup." }
+    ],
+    checklist: [
+      "Explained the control loop (API server, etcd, controllers, scheduler, kubelet) out loud without notes",
+      "Deleted a bare Pod and a ReplicaSet-owned Pod and explained the difference",
+      "Showed that editing a ReplicaSet template does not change running Pods",
+      "Did a rolling update, broke it with a bad image and fixed it with kubectl rollout undo",
+      "Broke a Service selector and its targetPort and found each with kubectl get endpoints",
+      "Routed /foo and /bar through an Ingress and reproduced 404, 503 and 502",
+      "Decoded a Secret with base64 and can explain what actually protects it"
+    ]
+  },
+
+  {
     id: "infra-w10", num: "Week 10", module: "infra",
     title: "Kubernetes Fundamentals",
     subtitle: "Pods, Deployments, Services, kubectl, and health probes — the foundation before any K8s tuning",
@@ -796,7 +1356,24 @@ kubectl patch service banking-app-svc \
       "Explain why :latest image tags break GitOps and what to use instead",
       "Understand why ArgoCD rollback does not undo Liquibase migrations",
       "Connect GC algorithm choice (ZGC vs G1GC) to Kubernetes probe configuration",
-      "Know what JVM flags the platform team sets in Kubernetes env vars"
+      "Know what JVM flags the platform team sets in Kubernetes env vars",
+      "Bootstrap Argo CD with an app-of-apps, then observe sync, drift and self-heal on a local cluster",
+      "Roll back the GitOps way with git revert and explain where secrets live when everything is in Git"
+    ],
+    story: "A hotfix goes out at 23:00 with a helm upgrade from someone's laptop. Two weeks later a routine pipeline run deploys from Git and silently removes the hotfix, because Git never had it. During the incident review nobody can say what was running in production, or who changed it. GitOps fixes this by making a Git repository the single source of desired state and running an agent inside the cluster that keeps the live state equal to it.",
+    intuition: {
+      analogy: "The Git repo is the architect's blueprint and Argo CD is a building inspector who visits every few minutes. If the building differs from the blueprint, the inspector reports it and, if you allow it, rebuilds that part to match. Want a change? Change the blueprint, not the wall. It is the same control loop as Week 9b, with Git as the place where desired state is written.",
+      breaks: "Not everything fits in a blueprint: secrets cannot sit in Git as plain text, data in a database is not declarative, and some fields are legitimately owned by a controller (an HPA's replica count) and must be excluded from the comparison. And the inspector only checks that the building matches the blueprint, not that it works: an app can be Synced and still broken."
+    },
+    viz: ["k8s-gitops"],
+    terms: [
+      { term: "GitOps", def: "An operating model: desired cluster state lives in Git, changes happen through commits and pull requests, and an agent applies them and keeps comparing. Git history becomes the audit log and the rollback mechanism." },
+      { term: "Application (Argo CD)", def: "An Argo CD custom resource meaning \"take path X of repo Y at revision Z and keep it applied to cluster C, namespace N\"." },
+      { term: "Sync status vs health", def: "Sync status answers \"does live equal Git?\" (Synced / OutOfSync). Health answers \"is it working?\" (Healthy / Progressing / Degraded). They are independent." },
+      { term: "Drift / self-heal", def: "Drift is any live change that is not in Git (kubectl edit, kubectl scale). With selfHeal enabled, Argo CD re-applies Git when it detects drift; without it, drift is only reported." },
+      { term: "App-of-apps", def: "A root Application whose path contains other Application manifests. Bootstrapping an environment becomes: install Argo CD, apply one root Application. ApplicationSet is the templated alternative." },
+      { term: "Pull vs push CD", def: "Push: CI holds cluster credentials and runs kubectl or helm. Pull: an agent inside the cluster fetches Git; credentials stay inside and drift is detected continuously." },
+      { term: "Sealed/External Secrets", def: "Ways to keep secrets out of plain Git. Sealed Secrets stores encrypted values that only the in-cluster controller can decrypt; External Secrets Operator stores references and pulls values from Vault or a cloud secret manager." }
     ],
     diagram: null,
     labs: [
@@ -861,19 +1438,185 @@ env:
         ],
         hints: [],
         solution: null
+      },
+      {
+        num: 3, title: "Bootstrap Argo CD locally and watch it fight drift",
+        goal: "Install Argo CD on minikube, deploy an app from your own Git repo, change it through Git, cause drift by hand, and see what self-heal changes.",
+        optional: true,
+        setup: {
+          desc: "You need minikube running (Week 9b setup), git, and a GitHub or GitLab account. Create a new public repository called gitops-lab and clone it. Then install Argo CD into its own namespace, as in the Argo CD Getting Started guide.",
+          steps: [
+            {
+              text: "Install Argo CD and wait for its API server:",
+              code:
+`kubectl create namespace argocd
+kubectl apply -n argocd --server-side --force-conflicts \\
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+kubectl -n argocd rollout status deployment/argocd-server`,
+              lang: "bash"
+            },
+            {
+              text: "Optional UI: print the initial admin password, then port-forward and open https://localhost:8443 (user admin).",
+              code:
+`kubectl -n argocd get secret argocd-initial-admin-secret \\
+  -o jsonpath='{.data.password}' | base64 -d; echo
+kubectl -n argocd port-forward svc/argocd-server 8443:443`,
+              lang: "bash"
+            }
+          ]
+        },
+        explore: [
+          {
+            text: "In your gitops-lab clone, create <code>k8s/deployment.yaml</code> with this content, then commit and push it (git add k8s, git commit, git push).",
+            code:
+`apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.27`,
+            lang: "yaml"
+          },
+          {
+            text: "Save this Application as <code>app.yaml</code> outside the repo, replace the repo URL, and run <code>kubectl apply -f app.yaml</code>. It is the last kubectl apply you run for this app.",
+            code:
+`apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: web
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/<you>/gitops-lab.git
+    targetRevision: HEAD
+    path: k8s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: web
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: false
+    syncOptions:
+    - CreateNamespace=true`,
+            lang: "yaml"
+          },
+          {
+            text: "Check that Argo CD deployed it.",
+            code:
+`kubectl -n argocd get applications
+kubectl -n web get deploy,pods`,
+            lang: "bash",
+            note: "SYNC STATUS should reach Synced and HEALTH Healthy within a minute or so. Argo CD created the web namespace because of CreateNamespace=true."
+          },
+          {
+            text: "Change <code>replicas: 2</code> to <code>replicas: 3</code> in Git, commit and push. Then watch the Deployment.",
+            predict: {
+              ask: "How long until the cluster runs 3 replicas, and what triggers it?",
+              answer: "Up to a few minutes. By default Argo CD polls the repo on a timer (about every three minutes); a webhook from the Git host makes it near-instant. When it sees the new commit it marks the app OutOfSync and, because automated sync is on, applies it. You can force a check with <code>kubectl -n argocd annotate application web argocd.argoproj.io/refresh=normal</code>."
+            },
+            code: "kubectl -n web get deploy web -w",
+            lang: "bash"
+          },
+          {
+            text: "Cause drift: scale the Deployment by hand while selfHeal is still false.",
+            predict: {
+              ask: "Does Argo CD put replicas back to 3?",
+              answer: "No. The app turns OutOfSync because the live object differs from Git, but automated sync only acts on new Git revisions. Without selfHeal the drift is reported, not reverted, and it stays at 6 until someone syncs or the next commit lands."
+            },
+            code:
+`kubectl -n web scale deployment web --replicas=6
+kubectl -n argocd get application web
+kubectl -n web get deploy web`,
+            lang: "bash"
+          },
+          {
+            text: "Turn on selfHeal and cause the same drift again.",
+            code:
+`kubectl -n argocd patch application web --type merge \\
+  -p '{"spec":{"syncPolicy":{"automated":{"selfHeal":true}}}}'
+kubectl -n web scale deployment web --replicas=6
+kubectl -n web get deploy web -w`,
+            lang: "bash",
+            note: "Within seconds replicas go back to 3. During an incident this also reverts your emergency fix, so the fix must go through Git (or you disable selfHeal on purpose). If the Deployment has an HPA, remove replicas from the manifest so Argo CD and the HPA do not fight."
+          },
+          {
+            text: "Roll back the GitOps way: revert the replicas commit and push.",
+            code:
+`git revert --no-edit HEAD
+git push`,
+            lang: "bash",
+            note: "A new commit restores replicas: 2 and Argo CD syncs it. History keeps both the change and its revert: that is your audit trail. Argo CD's own History → Rollback button is refused while automated sync is on, and it leaves the cluster different from Git."
+          },
+          {
+            text: "Stretch: turn it into app-of-apps. Move app.yaml into the repo as <code>apps/web.yaml</code> and push, then apply this root Application (with your repo URL).",
+            code:
+`apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/<you>/gitops-lab.git
+    targetRevision: HEAD
+    path: apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true`,
+            lang: "yaml",
+            note: "Syncing root applies everything in apps/, which here is the web Application itself. Bootstrapping a fresh cluster is now two commands: install Argo CD, apply root.yaml. Everything else, including new services, arrives through Git."
+          }
+        ],
+        hints: [
+          { label: "Application stuck in Unknown or ComparisonError", body: "Argo CD usually cannot read the repo: check the repoURL spelling, that the repo is public (or that credentials were added) and that path matches the folder name. <code>kubectl -n argocd describe application web</code> shows the error under Status." },
+          { label: "The install command in the docs looks different", body: "The Argo CD Getting Started page is the source of truth for the install command of the current version. If it differs from this lab, use the docs." }
+        ],
+        solution: null
       }
     ],
     refs: [
       { type: "ArgoCD docs", name: "ArgoCD Introduction", url: "https://argo-cd.readthedocs.io/en/stable/", desc: "Official docs. Read Getting Started and Core Concepts — 30 minutes." },
       { type: "Article", name: "GitOps Principles (Weaveworks)", url: "https://www.weave.works/technologies/gitops/", desc: "Original GitOps definition. Explains why Git is the source of truth." },
-      { type: "K8s docs", name: "Vertical Pod Autoscaler", url: "https://github.com/kubernetes/autoscaler/tree/master/vertical-pod-autoscaler", desc: "VPA for right-sizing resources over time." }
+      { type: "K8s docs", name: "Vertical Pod Autoscaler", url: "https://github.com/kubernetes/autoscaler/tree/master/vertical-pod-autoscaler", desc: "VPA for right-sizing resources over time." },
+      { type: "ArgoCD docs", name: "Automated Sync Policy", url: "https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/", desc: "What automated sync, prune and selfHeal do, and why rollback is blocked while auto-sync is on." },
+      { type: "ArgoCD docs", name: "Cluster Bootstrapping", url: "https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/", desc: "The app-of-apps pattern and ApplicationSets for bootstrapping whole environments." }
+    ],
+    qa: [
+      { q: "What is GitOps, and what does it give you over a CI pipeline that runs helm upgrade?", a: "Desired state lives in Git and an agent inside the cluster continuously applies it and compares it with the live state. You gain an audit log and rollback via Git history, no cluster credentials in CI, and drift detection after the deploy, which a push pipeline never sees. You pay with an extra system to run, a slower feedback loop (polling or webhooks) and the discipline that every change, including emergency fixes, goes through Git." },
+      { q: "Argo CD shows an app as Synced but Degraded. What does that mean?", a: "Sync and health are separate questions. Synced means the live objects equal what Git says; Degraded means the resources are not working, for example a Deployment whose rollout passed its progress deadline because the new Pods are in ImagePullBackOff or CrashLoopBackOff. So Git itself describes a broken state, and the fix is a new commit (a correct tag or a revert), not another sync." },
+      { q: "What is drift, and should self-heal be on in production?", a: "Drift is any live change that is not in Git, such as a kubectl scale during an incident. With self-heal on, Argo CD reverts it within seconds, which guarantees Git is the truth but also undoes emergency fixes unless they go through a fast PR. With it off, drift is visible as OutOfSync but humans decide when to correct it. Many teams enable it and make the Git path for hotfixes fast, rather than allow untracked changes." },
+      { q: "How do you roll back in a GitOps setup, and what does it not roll back?", a: "Preferably with git revert: a new commit restores the previous manifests, Argo CD syncs it, and history shows both the change and the revert. Argo CD's built-in rollback works only with automated sync disabled and leaves the cluster different from Git, so it is an emergency tool. Neither undoes database migrations, data written by the new version or messages already sent, which is why migrations must be backward compatible." },
+      { q: "How do you bootstrap a new cluster with Argo CD?", a: "Install Argo CD (one kubectl apply or a Helm chart), then apply a single root Application that points at a folder of Application manifests: the app-of-apps pattern. The root creates the child Applications and they deploy services, ingress, monitoring and so on; an ApplicationSet can generate the children from a template instead. Argo CD can even manage its own installation, so after the first two commands everything comes from Git." },
+      { q: "Where do secrets live if everything is in Git?", a: "Never as plain Secret YAML, because base64 is readable by anyone with repo access. Common options: Sealed Secrets (Git holds encrypted values that only the in-cluster controller can decrypt), External Secrets Operator (Git holds a reference; values come from Vault or a cloud secret manager), or SOPS-encrypted files decrypted at deploy time. The trade-off is where the key lives and who can rotate it: an external store centralises rotation and auditing but adds a dependency." },
+      { q: "An HPA and Git both set a Deployment's replicas. What goes wrong and how do you fix it?", a: "The HPA scales to, say, 8; Argo CD sees 8 ≠ the 3 in Git and, with self-heal, sets it back; the HPA scales up again, and the two fight. Remove replicas from the manifest when an HPA owns it, or tell Argo CD to ignore that field (ignoreDifferences on /spec/replicas). The general rule: each field must have exactly one owner." }
     ],
     checklist: [
       "Can trace the full deployment flow from code push to running pod",
       "Explained why :latest breaks GitOps reproducibility",
       "Understood why ArgoCD rollback does not undo Liquibase migrations — and what this means for your migration strategy",
       "Identified every JVM flag in the standard K8s env block and explained its purpose",
-      "Connected GC algorithm choice to liveness probe timeoutSeconds configuration"
+      "Connected GC algorithm choice to liveness probe timeoutSeconds configuration",
+      "Deployed an app with Argo CD from your own repo and changed it only through Git",
+      "Caused drift with selfHeal off and on, and explained the difference",
+      "Rolled back with git revert and named two ways to keep secrets out of plain Git"
     ]
   }
 

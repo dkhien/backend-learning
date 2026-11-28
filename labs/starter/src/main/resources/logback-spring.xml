@@ -1,0 +1,32 @@
+<configuration>
+  <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+  <include
+    resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+  </root>
+
+  <!-- obs profile: also ship log lines (with trace id) to Loki -->
+  <springProfile name="obs">
+    <springProperty name="lokiPort" source="LP_LOKI_PORT" defaultValue="3100"/>
+    <appender name="LOKI" class="com.github.loki4j.logback.Loki4jAppender">
+      <!-- send logs every 2s so they show up in Grafana quickly -->
+      <batchTimeoutMs>2000</batchTimeoutMs>
+      <http>
+        <url>http://localhost:${lokiPort}/loki/api/v1/push</url>
+      </http>
+      <format>
+        <label>
+          <pattern>app=orders-app,level=%level</pattern>
+        </label>
+        <message>
+          <pattern>%-5level [%X{traceId:-}] %logger{20} - %msg%n</pattern>
+        </message>
+      </format>
+    </appender>
+    <root level="INFO">
+      <appender-ref ref="LOKI"/>
+    </root>
+  </springProfile>
+</configuration>

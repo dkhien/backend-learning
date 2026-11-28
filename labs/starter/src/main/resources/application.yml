@@ -1,0 +1,158 @@
+# Default profile: needs NO infrastructure. Activate only what a lab needs:
+#   ./mvnw spring-boot:run -Dspring-boot.run.profiles=db
+#   profiles: db | kafka | redis | obs   (combine with commas: db,redis)
+# Ports follow the LP_* variables of labs/compose.yml.
+
+# Auto-configurations switched off until the matching profile is active.
+lab:
+  exclude:
+    db: >-
+      org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,
+      org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration,
+      org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration,
+      org.springframework.boot.autoconfigure.data.jpa.JpaRepositoriesAutoConfiguration,
+      org.springframework.boot.autoconfigure.liquibase.LiquibaseAutoConfiguration
+    redis: >-
+      org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration,
+      org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+
+server:
+  port: ${LP_APP_PORT:8080}
+
+spring:
+  application:
+    name: banking-app
+  autoconfigure:
+    exclude: "${lab.exclude.db},${lab.exclude.redis}"
+  cache:
+    type: none
+  kafka:
+    bootstrap-servers: localhost:${LP_KAFKA_PORT:9092}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "*"
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+  otlp:
+    metrics:
+      export:
+        enabled: false
+
+logging:
+  level:
+    com.banking: DEBUG
+
+---
+spring:
+  config:
+    activate:
+      on-profile: db
+  datasource:
+    url: jdbc:postgresql://localhost:${LP_PG_PORT:5432}/postgres
+    username: postgres
+    password: lab
+    hikari:
+      # Week 3: intentionally small pool. Change it while you experiment.
+      maximum-pool-size: 3
+      minimum-idle: 1
+      connection-timeout: 3000
+      pool-name: BankingPool
+  jpa:
+    # Week 3 N+1 lab: set show-sql to true and org.hibernate.SQL to DEBUG
+    show-sql: false
+    hibernate:
+      # Hibernate never creates or alters the banking tables.
+      ddl-auto: none
+    properties:
+      hibernate:
+        format_sql: true
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+lab:
+  exclude:
+    db: ""
+logging:
+  level:
+    com.zaxxer.hikari: INFO
+    org.hibernate.SQL: "OFF"
+
+---
+spring:
+  config:
+    activate:
+      on-profile: kafka
+  kafka:
+    consumer:
+      group-id: banking-app
+      auto-offset-reset: earliest
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+
+---
+spring:
+  config:
+    activate:
+      on-profile: redis
+  cache:
+    type: redis
+    redis:
+      time-to-live: 30s
+  data:
+    redis:
+      host: localhost
+      port: ${LP_REDIS_PORT:6379}
+      timeout: 2000ms
+lab:
+  exclude:
+    redis: ""
+
+---
+# Observability week: uses its own "shop" database, recreated on each start.
+spring:
+  config:
+    activate:
+      on-profile: obs
+  application:
+    name: orders-app
+  datasource:
+    url: jdbc:postgresql://localhost:${LP_PG_PORT:5432}/shop
+    username: postgres
+    password: lab
+    hikari:
+      maximum-pool-size: 5
+  jpa:
+    hibernate:
+      ddl-auto: create
+  liquibase:
+    enabled: false
+lab:
+  exclude:
+    db: ""
+management:
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    tracing:
+      endpoint: http://localhost:${LP_OTLP_HTTP_PORT:4318}/v1/traces
+    metrics:
+      export:
+        enabled: true
+        url: http://localhost:${LP_OTLP_HTTP_PORT:4318}/v1/metrics
+        step: 10s
+        base-time-unit: seconds
+  metrics:
+    tags:
+      application: orders-app
+    distribution:
+      percentiles-histogram:
+        "[http.server.requests]": true

@@ -699,3 +699,18 @@ p code,li code{background:transparent;border:1px solid var(--border2);border-rad
 .fc-btn:hover{border-color:var(--accent)}
 .fc-btn.good{border-color:var(--green);color:var(--green)}
 .fc-btn.bad{border-color:var(--red);color:var(--red)}
+
+/* ── Shared simulation frame (viz/_common.js) + new module tags ── */
+.vz{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg2);padding:1rem 1.1rem;margin:1rem 0}
+.vz-title{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:.6rem}
+.vz-try{font-size:13px;border-left:3px solid var(--amber);background:var(--amber-bg);padding:.5rem .75rem;border-radius:6px;margin-bottom:.75rem;line-height:1.6}
+.vz-stage{position:relative;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:.8rem;overflow-x:auto}
+.vz-caption{margin-top:.7rem;font-size:13px;line-height:1.6;min-height:2.6em}
+.vz-caption-label{font-weight:700;color:var(--muted)}
+.vz-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:.7rem 0 0}
+.vz-speed{display:inline-flex;gap:4px;margin-left:auto}
+.viz-btn.on{background:var(--accent);color:#fff}
+.vz-chip{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--border2);background:var(--bg3);color:var(--text)}
+.tag-kafka{background:var(--amber-bg);color:var(--amber);border-color:var(--amber-lt)}
+.tag-rel{background:var(--green-bg);color:var(--green);border-color:var(--green-lt)}
+.tag-obs{background:var(--blue-bg);color:var(--blue);border-color:var(--blue-lt)}

@@ -1,0 +1,6 @@
+.env
+starter/target/
+**/target/
+*.hprof
+*.log
+.DS_Store

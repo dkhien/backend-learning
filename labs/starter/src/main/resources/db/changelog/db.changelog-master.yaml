@@ -1,0 +1,14 @@
+# Liquibase master changelog — Week 2 lab
+# This file is the entry point. Liquibase reads it on every app startup
+# and runs any changeSets not yet recorded in DATABASECHANGELOG table.
+#
+# The accounts and transactions tables already exist (seeded in Week 1 via SQL).
+# This changelog adds a payments table as the Week 2 exercise target.
+#
+# The lab kit seeds the Week 1 tables automatically; if you seed by hand, do
+# that first: the precondition needs those tables.
+
+databaseChangeLog:
+  - include:
+      file: db/changelog/changes/001-initial-schema-record.yaml
+      relativeToChangelogFile: false
