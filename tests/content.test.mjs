@@ -79,3 +79,8 @@ for (const id of LADDER_WEEKS) {
     assert.deepEqual(out.slice(0, 15), [], `untranslated strings (${out.length}):`)
   })
 }
+
+test('code blocks inside lists keep their line breaks', () => {
+  const css = readFileSync(join(ROOT, 'styles.css'), 'utf8')
+  assert.match(css, /pre code\{[^}]*white-space:inherit!important/)
+})

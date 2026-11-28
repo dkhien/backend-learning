@@ -33,14 +33,14 @@ const modules = await Promise.all(
   moduleFiles.map(f => import(`./data/${f}`).then(m => m.default))
 );
 
-const PLAN_CONTEXT = "A hands-on learning plan for backend engineers working with Java, Spring Boot, and cloud-native banking platforms. Covers database internals, JVM performance, Spring internals, Kubernetes, networking, and system design.";
+const PLAN_CONTEXT = "A hands-on learning plan for backend engineers working with Java, Spring Boot, and cloud-native banking platforms. Covers database internals, JVM performance, Spring internals, Kubernetes, networking, caching, Kafka, reliability and observability.";
 const QUALITY_REFS = [
     { name: "roadmap.sh/backend",                   note: "Plan covers 90%+ of the backend roadmap core topics in the right priority order" },
-    { name: "DDIA by Kleppmann",                    note: "7 chapters integrated — DB internals, transactions, partitioning, distributed systems" },
-    { name: "High Performance Browser Networking",  note: "TCP, TLS, HTTP chapters map directly to Weeks 11–12" },
+    { name: "DDIA by Kleppmann",                    note: "DB internals, replication, partitioning, transactions and distributed systems, woven into the weeks" },
+    { name: "High Performance Browser Networking",  note: "TCP, TLS, HTTP chapters map directly to Weeks 14–15" },
     { name: "Use the Index, Luke (Winand)",          note: "Weeks 1–3 implement this book's curriculum as hands-on labs" },
     { name: "Java Performance (Scott Oaks)",         note: "JVM/GC tuning in Weeks 5–6 follows this book's methodology" },
-    { name: "ByteByteGo System Design",             note: "System design week aligns with ByteByteGo foundational topics" }
+    { name: "ByteByteGo System Design",             note: "System design topics align with ByteByteGo foundations" }
   ];
 
 // ── Assemble PLAN ────────────────────────────────────────────────

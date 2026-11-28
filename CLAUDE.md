@@ -225,6 +225,9 @@ reorder or delete `qa` entries casually, it resets their review state.
 | `data/04_infra.js` | Cloud & Kubernetes | infra-w9 – infra-w13 |
 | `data/05_net.js` | Networking | net-w14 – net-w15 |
 | `data/06_design.js` | System Design | design-w16 |
+| `data/07_kafka.js` | Kafka | kafka-w17 – kafka-w18 |
+| `data/08_reliability.js` | Reliability | rel-w19 |
+| `data/09_observability.js` | Observability | obs-w20 |
 
 Find the week by searching for `id: "week-id"`, e.g.:
 ```bash
@@ -333,14 +336,13 @@ Key functions:
 
 | Week ID | Title | Labs |
 |---------|-------|------|
-| `design-w16` | Caching, Message Queues & CAP Theorem | 1: Redis cache-aside, 2: Kafka partitions |
+| `design-w16` | Caching & CAP Theorem | 1: Redis cache-aside, 2: Cache failure modes |
+| `kafka-w17` | Kafka: from log to cluster | see data file |
+| `kafka-w18` | Kafka: reliability in practice | see data file |
+| `rel-w19` | Reliability: Retries, Idempotency, Outbox & Saga | see data file |
+| `obs-w20` | Observability | see data file |
 
-### Planned (not yet in the data)
-
-Kafka, Reliability (retries, idempotency, outbox, saga) and Observability modules
-are planned as later phases. Do not reference them as existing content.
-
----
+`infra-w9b` (Kubernetes: the big picture) sits between w9 and w10. Lab kit lives in `labs/`; regenerate the page download with `zip -qr banking-app-starter.zip labs -x "*/target/*"` after changing it.
 
 ## Interactive diagrams index
 

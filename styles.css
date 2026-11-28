@@ -231,7 +231,7 @@ pre.dockerfile{background:#0c0618;color:#ece0ff}
 pre.output{background:#0c0c0c;color:#c8ccc8}
 pre.default{background:#121620;color:#e4eaf4}
 code{font-family:"SF Mono","Fira Code","Cascadia Code",Menlo,monospace;font-size:12.5px}
-pre code{color:inherit!important;background:transparent!important;border:none!important;padding:0!important;font-size:inherit!important}
+pre code{color:inherit!important;background:transparent!important;border:none!important;padding:0!important;font-size:inherit!important;white-space:inherit!important}
 p code,li code{background:transparent;border:1px solid var(--border2);border-radius:4px;padding:1px 5px;font-size:12.5px;font-family:"SF Mono","Fira Code",Menlo,monospace;white-space:nowrap;color:var(--accent)}
 .copy-btn{font-size:10.5px;font-weight:700;padding:3px 9px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.14);border-radius:5px;cursor:pointer;color:rgba(255,255,255,.55);font-family:inherit;transition:all .12s;letter-spacing:.03em}
 .copy-btn:hover{background:rgba(255,255,255,.22);color:#fff}

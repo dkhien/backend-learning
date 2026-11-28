@@ -1,6 +1,6 @@
 # Backend Engineer Learning Plan
 
-A hands-on 13-week learning plan for backend engineers working with Java, Spring Boot,
+A hands-on 21-week learning plan (English and Vietnamese) for backend engineers working with Java, Spring Boot,
 and cloud-native banking platforms.
 
 ## What's in this plan
@@ -10,9 +10,14 @@ and cloud-native banking platforms.
 | Database Internals | 1–4 | B-tree indexes, partitioning, query optimiser, locking & isolation |
 | Java Performance | 5–6 | JVM internals, GC tuning, memory leaks, thread dumps |
 | Spring Internals | 7–8 | IoC container, bean lifecycle, AOP, @Transactional |
-| Cloud & Kubernetes | 9–10b | Docker, K8s resources, HPA, deployment strategies, GitOps |
-| Networking *(optional)* | 11–12 | OSI layers, TCP/IP, TLS, HTTP, DNS |
-| System Design | 13 | Caching (Redis), Kafka, CAP theorem |
+| Cloud & Kubernetes | 9–13 (incl. 9b) | Docker, K8s resources, HPA, deployment strategies, GitOps |
+| Networking *(optional)* | 14–15 | OSI layers, TCP/IP, TLS, HTTP, DNS |
+| System Design | 16 | Caching, CAP theorem |
+| Kafka | 17–18 | Log, partitions, consumer groups, replication, reliability |
+| Reliability | 19 | Retries, idempotency, outbox, saga |
+| Observability | 20 | Metrics, logs, traces |
+
+Labs: see `labs/README.md` (one command per environment).
 
 ## Viewing the plan
 

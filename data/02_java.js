@@ -13,6 +13,31 @@ export default {
     subtitle: "Understand how the JVM manages memory and how GC pauses become API latency spikes",
     hours: 11, tagClasses: ["tag-java","tag-time"], tagLabels: ["Java Performance","~11 hours"],
     ddia: null,
+    story: "A transfer API normally answers in 40 ms. A few times an hour, p99 jumps to 900 ms and callers time out, yet the database and CPU graphs look calm. The GC log shows the cause: the JVM stopped every application thread to reclaim memory. Without reading that log, the team keeps tuning the wrong layer.",
+    intuition: {
+      analogy: "A restaurant kitchen. New dirty plates pile up on a small counter (Eden) and are cleared quickly and often, because most are finished with. The few things still in use get moved to the back shelves (Old Gen). Reorganising the back shelves is a bigger job, and sometimes everyone has to stop cooking while it happens.",
+      breaks: "The collector does not look for garbage; it traces what is still reachable and reclaims everything else, so young GC cost follows the number of survivors more than the amount of garbage. Concurrent collectors such as ZGC also clean while the cooks keep working, paying with CPU and spare memory."
+    },
+    setup: {
+      desc: "No infrastructure needed. The starter app already has <code>/gc-stress</code>. No lab kit? Use the manual commands below.",
+      steps: [
+        { text: "Run the starter with the GC flags (stop with Ctrl+C). On Windows set <code>$env:LP_JVM_ARGS</code>, use a Windows log path and run <code>.\\labs\\lab.ps1 app</code>:", code: "LP_JVM_ARGS=\"-Xms256m -Xmx512m -XX:+UseG1GC -Xlog:gc*:file=/tmp/gc.log\" \\\n  ./labs/lab.sh app", lang: "bash" }
+      ]
+    },
+    qa: [
+      { q: "Why is most garbage collected in the young generation?",
+        a: "Most objects die shortly after allocation (the generational hypothesis). Copying the few survivors out of a small region is cheap. The trade-off is that objects promoted too early fill Old Gen and make later collections more expensive." },
+      { q: "G1 or ZGC for a latency-sensitive API?",
+        a: "ZGC keeps pauses very short, largely independent of heap size, but uses more CPU and needs memory headroom. G1 is the default and balances throughput with a pause target. Decide by measuring p99 and throughput under your real load." },
+      { q: "What does -XX:MaxGCPauseMillis do?",
+        a: "It is a goal for G1, not a guarantee. G1 adapts how much it collects per pause to try to meet it. Setting it very low makes collections smaller and more frequent, which can cost throughput." },
+      { q: "Why is a container OOMKilled although heap is below -Xmx?",
+        a: "The process also uses Metaspace, thread stacks, code cache, direct buffers and GC structures outside the heap. The container limit covers all of them. Leaving headroom wastes some memory but avoids kills." },
+      { q: "Should -Xms equal -Xmx for a service?",
+        a: "Making them equal avoids heap resizing and gives predictable behaviour from startup. You pay by reserving the memory even when idle, which matters when many small services share nodes." },
+      { q: "How do you prove a latency spike is caused by GC?",
+        a: "Align GC log pause timestamps (or JVM GC pause metrics) with the latency spikes. If they do not line up, look at pools, locks or downstream calls. Correlation by averages is misleading; compare individual events." }
+    ],
     objectives: [
       "Label all JVM heap regions from memory: Eden, Survivor 0/1, Old Gen, Metaspace",
       "Enable GC logging and read the output format accurately",
@@ -26,10 +51,10 @@ export default {
         num: 1, title: "Enable GC logging and read what you see",
         goal: "Generate real GC events, then read and interpret the log line by line. No theory first — get data, then understand it.",
         setup: {
-          desc: "Use the banking-app created in Week 3. Add the /gc-stress endpoint and set JVM flags in your IDE run configuration.",
+          desc: "With the lab kit, /gc-stress already exists: skip the code below. Without the kit, add it to your own app and set the JVM flags in your IDE run configuration.",
           steps: [
             {
-              text: "Add this endpoint to the banking-app (any @RestController class):",
+              text: "Fallback only: add this endpoint to your app (any @RestController class):",
               code:
 `@GetMapping("/gc-stress")
 public String gcStress() throws InterruptedException {
@@ -46,7 +71,7 @@ public String gcStress() throws InterruptedException {
               lang: "java"
             },
             {
-              text: "Set these JVM flags in IntelliJ → Run → Edit Configurations → VM Options:",
+              text: "Fallback only: set these JVM flags in IntelliJ → Run → Edit Configurations → VM Options:",
               code:
 `-Xms256m
 -Xmx512m
@@ -59,6 +84,10 @@ public String gcStress() throws InterruptedException {
         },
         explore: [
           {
+            predict: {
+              ask: "The endpoint allocates about 50 MB per call but clears the list every 500 items. Will you mostly see Young GC or Full GC?",
+              answer: "Mostly young collections. Objects become unreachable quickly, so they die in Eden and little reaches Old Gen. A Full GC here would suggest the heap is far too small or something is retaining objects."
+            },
             text: "Call /gc-stress five times. Then open /tmp/gc.log and find a 'Pause Young (Normal)' event. Parse the format yourself before reading the hint.",
             note: "Look for lines containing 'Pause Young'. The format is: GC(N) event_type reason heap_before→heap_after(heap_max) pause_ms"
           },
@@ -89,6 +118,12 @@ public String gcStress() throws InterruptedException {
             text: "Load test command (run while app is running):",
             code: "ab -n 200 -c 10 http://localhost:8080/gc-stress",
             lang: "bash"
+          },
+          {
+            text: "Lab kit: restart the app between runs, changing only <code>LP_JVM_ARGS</code>. For the ZGC run:",
+            code: `LP_JVM_ARGS="-Xmx512m -XX:+UseZGC -Xlog:gc*:file=/tmp/gc-zgc.log:time" \\
+  ./labs/lab.sh app`,
+            lang: "bash"
           }]
         },
         explore: [
@@ -101,6 +136,10 @@ public String gcStress() throws InterruptedException {
             note: "Record: max pause, average pause, number of Full GC events."
           },
           {
+            predict: {
+              ask: "Compared with G1, what happens to maximum pause time, and what could get worse?",
+              answer: "Maximum pause should drop sharply because ZGC does most work concurrently. Throughput or CPU use may get slightly worse, and with a small heap and fast allocation, threads can stall waiting for memory."
+            },
             text: "Restart with ZGC and run the same load test.",
             code:
 `-Xmx512m -XX:+UseZGC
@@ -141,6 +180,33 @@ public String gcStress() throws InterruptedException {
     subtitle: "Find production leaks and diagnose thread pool exhaustion from a thread dump",
     hours: 11, tagClasses: ["tag-java","tag-time"], tagLabels: ["Java Performance","~11 hours"],
     ddia: null,
+    viz: ["mem-leak"],
+    story: "A service runs fine after every deploy and crashes with OutOfMemoryError three days later. Restarting fixes it, so the team schedules nightly restarts. Then traffic doubles and it dies before lunch, with requests in flight. The cause is one static map that only ever grows.",
+    intuition: {
+      analogy: "A leak is a coat check that never gives coats back: every visitor adds one, the attendant still holds the ticket, so nothing may be thrown away. A thread dump is a photograph of every worker at one instant: who is working, who is queueing and for what.",
+      breaks: "Java has no forgotten pointers to free by hand: a leaked object is still reachable, just no longer useful, so GC is working correctly. And one photograph cannot show movement; take several thread dumps a few seconds apart to tell stuck from busy."
+    },
+    setup: {
+      desc: "No infrastructure needed. The starter has <code>/hold</code>; <code>/leak</code> is a stub you implement in <code>LabController</code>. No lab kit? Use the manual commands below.",
+      steps: [
+        { text: "Start the app with a small heap and automatic heap dumps:", code: "LP_JVM_ARGS=\"-Xmx256m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/\" \\\n  ./labs/lab.sh app", lang: "bash" },
+        { text: "<code>jps -l</code> shows <code>com.banking.app.BankingAppApplication</code>. If the app no longer starts because of Week 3 code that needs JPA, run <code>./labs/lab.sh up db</code>, then <code>./labs/lab.sh app db</code>." }
+      ]
+    },
+    qa: [
+      { q: "How can Java leak memory if it has a garbage collector?",
+        a: "GC frees only unreachable objects. A leak is an object that stays reachable although the program will never use it again, through a static collection, a ThreadLocal or a registry. The fix is to bound or remove the reference." },
+      { q: "Which signal tells a leak apart from normal heap growth?",
+        a: "The heap level after Old Gen or full collections keeps rising under steady load. A sawtooth that returns to a stable floor is healthy. One snapshot of heap usage proves nothing." },
+      { q: "Heap dump or thread dump?",
+        a: "A heap dump answers what is using memory and who keeps it alive; it is large, may contain sensitive data and pauses the JVM. A thread dump answers what threads are doing and is cheap, but says nothing about retention." },
+      { q: "Why are ThreadLocals risky in a server?",
+        a: "Pool threads live as long as the application, so a value that is never removed stays with the thread and leaks into the next request. Call remove() in a finally block or filter." },
+      { q: "What does pool exhaustion look like in a thread dump?",
+        a: "Many request threads parked inside the pool's borrow/getConnection path. Raising the pool size may only move the queue to the database; first find what holds connections too long." },
+      { q: "Is a bigger heap a fix for a leak?",
+        a: "No, it delays the crash and can make collections and heap dumps slower. It can buy time during an incident while you capture a dump and fix the reference." }
+    ],
     objectives: [
       "Build an intentional memory leak and confirm heap growth with jstat",
       "Take a heap dump with jmap and find the leaking object in Eclipse MAT",
@@ -148,16 +214,15 @@ public String gcStress() throws InterruptedException {
       "Recognise what HikariCP pool exhaustion looks like in a thread dump",
       "Name four common memory leak patterns in Spring Boot"
     ],
-    diagram: { type: "memleak", caption: "Normal vs leaking heap — what jstat shows over time", intro: "In a healthy JVM, heap usage rises during requests and drops after GC — a sawtooth pattern that stays near a stable baseline. A memory leak produces a different pattern: heap grows steadily past GC cycles because live references prevent the collector from freeing unreachable objects. It keeps growing until it hits the maximum heap size and crashes with OutOfMemoryError. The chart below shows both patterns. You will reproduce the leaking pattern this week using jstat and track it in real time." },
     labs: [
       {
         num: 1, title: "Build a leak, observe it, find it",
         goal: "Write an endpoint with an intentional memory leak. Load test it. Watch the heap climb. Take a heap dump. Find the leaking object in Eclipse MAT.",
         setup: {
-          desc: "Use the banking-app from Week 3. Add a leaking endpoint and set JVM flags to capture the heap dump automatically.",
+          desc: "With the lab kit, the flags are set by the week setup above and the endpoint stub is <code>/leak</code>. The manual flags below are the fallback.",
           steps: [
             {
-              text: "Set these JVM flags (IntelliJ → Run → Edit Configurations → VM Options):",
+              text: "Fallback only: set these JVM flags (IntelliJ → Run → Edit Configurations → VM Options):",
               code:
 `-Xmx256m
 -XX:+HeapDumpOnOutOfMemoryError
@@ -169,17 +234,21 @@ public String gcStress() throws InterruptedException {
         },
         explore: [
           {
-            text: "Design the leaking endpoint yourself before looking at the hint. Think: what Java data structure, if held in a static field and added to on every request, would grow forever? Write it, verify it compiles, then continue."
+            text: "Design the leaking endpoint yourself before looking at the hint. Think: what Java data structure, if held in a static field and added to on every request, would grow forever? Write it into the <code>/leak</code> stub, restart, then continue."
           },
           {
             text: "In Terminal 1, start the load test.",
             code:
 `# ab = Apache Bench  |  -n = total requests  |  -c = concurrent users
-ab -n 5000 -c 10 http://localhost:8080/your-endpoint`,
+ab -n 5000 -c 10 http://localhost:8080/leak`,
             lang: "bash",
             note: "Install ab: sudo apt install apache2-utils (Linux) or brew install httpd (macOS)."
           },
           {
+            predict: {
+              ask: "Under load with the leak, what happens to the O column after each full collection?",
+              answer: "It drops less each time: the floor rises because the static collection keeps everything reachable. Eventually full collections run back to back, free almost nothing, and the app throws OutOfMemoryError."
+            },
             text: "In Terminal 2, find your app PID and watch Old Gen usage in real time.",
             code:
 `# jps = Java Process Status  |  -l = show full class or jar name
@@ -210,7 +279,7 @@ jmap -dump:format=b,file=/tmp/manual.hprof YOUR_PID
         ],
         hints: [
           { label: "Simple intentional leak", body: "private static final Map<String, byte[]> cache = new HashMap<>(); — on every request add: cache.put(UUID.randomUUID().toString(), new byte[50_000]); — 50KB per request, never cleared. jstat O% climbs at a rate proportional to your request rate. In MAT's dominator tree: YourController → static HashMap → all byte arrays." },
-          { label: "Four common Spring Boot leak patterns", body: "1) Static collections grown without bounds (this lab). 2) ThreadLocal values added in a filter but never removed — accumulate in Tomcat's thread pool threads permanently. 3) @EventListener methods that register a listener without a corresponding @EventListener for removal, causing the listener to be GC-rooted indefinitely. 4) Classloader leaks during hot redeploy — Metaspace grows each redeploy, not heap, requiring a full restart." }
+          { label: "Four common Spring Boot leak patterns", body: "1) Static collections grown without bounds (this lab). 2) ThreadLocal values added in a filter but never removed — accumulate in Tomcat's thread pool threads permanently. 3) Listeners or callbacks added to a long-lived registry and never removed, so the registry keeps them reachable. 4) Classloader leaks during hot redeploy — Metaspace grows each redeploy, not heap, requiring a full restart." }
         ],
         solution: null
       },
@@ -218,7 +287,7 @@ jmap -dump:format=b,file=/tmp/manual.hprof YOUR_PID
         num: 2, title: "Thread dump analysis",
         goal: "Thread dumps reveal every thread's state at an instant in time. Learn to read them to diagnose stuck threads, pool exhaustion, and HikariCP wait patterns.",
         setup: {
-          desc: "Add a slow endpoint that holds a thread for 30 seconds.",
+          desc: "A slow endpoint holds a thread for 30 seconds. The starter already has <code>/hold</code>: skip the code below unless you use your own app.",
           steps: [{
             code:
 `@GetMapping("/hold")
@@ -245,6 +314,10 @@ jstack YOUR_PID > /tmp/threaddump.txt`,
             lang: "bash"
           },
           {
+            predict: {
+              ask: "Ten requests sleep inside /hold. Which thread state will they show, and are they using CPU?",
+              answer: "TIMED_WAITING (sleeping), with Thread.sleep near the top of the stack. They use no CPU but each still occupies a request thread, which is how a slow call exhausts a server pool."
+            },
             text: "Open the thread dump and find the sleeping threads. What state are they in? What does the stack trace show?",
             code:
 `# Count threads by state
@@ -256,10 +329,10 @@ grep 'java.lang.Thread.State' /tmp/threaddump.txt | sort | uniq -c`,
             text: "Paste the thread dump into fastthread.io and read the 'Thread State' pie chart.",
             code: "open https://fastthread.io",
             lang: "bash",
-            note: "A pie chart dominated by BLOCKED threads means heavy lock contention. WAITING threads waiting on HikariCP is the signature of pool exhaustion."
+            note: "A pie chart dominated by BLOCKED threads means heavy lock contention. Many threads parked inside HikariCP's getConnection (usually TIMED_WAITING) are the signature of pool exhaustion."
           },
           {
-            text: "Now simulate HikariCP exhaustion: set pool size = 3, write an endpoint that holds a connection for 5 seconds, hit it with 10 requests. Take another thread dump and find the threads waiting for a connection — what does their stack trace show?"
+            text: "Now simulate HikariCP exhaustion: set pool size = 3, write an endpoint that holds a connection for 5 seconds, hit it with 10 requests (the starter's db profile already uses a pool of 3 with a 3 s connection timeout, so dump quickly). Take another thread dump and find the threads waiting for a connection — what does their stack trace show?"
           }
         ],
         hints: [

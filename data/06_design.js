@@ -25,7 +25,7 @@ export default {
       analogy: "A cache is a sticky note on your monitor with the answer to a question you were asked ten times today. Looking at the note is instant; walking to the archive room (the database) is slow. The note is fast precisely because it is a copy, and a copy can be out of date.",
       breaks: "Real notes do not all fall off the monitor at the same minute, and one person walking to the archive does not tell the other 2,000 colleagues to wait. A cache can lose entries together and let everyone walk to the archive at once, which is exactly the failure this week is about."
     },
-    viz: ["cache-stampede"],
+    viz: ["cache-stampede", "cap-partition"],
     terms: [
       { term: "cache-aside", def: "The application owns the logic: read the cache; on a miss, read the DB, then put the result in the cache. Writes go to the DB and invalidate (or update) the cache entry. Most common pattern; the cache stays a disposable copy.", analogy: "check the sticky note, else walk to the archive and write a new note" },
       { term: "write-through", def: "Every write goes through the cache, which synchronously writes to the DB. Reads right after a write are fresh, but each write pays both latencies and rarely-read data fills the cache." },
@@ -53,13 +53,20 @@ export default {
       ],
       read: "Ch 5: 'Problems with Replication Lag'. Ch 9: 'Linearizability' and 'The Cost of Linearizability'. Skim Ch 6 'Partitioning of Key-Value Data' for hot spots."
     },
-    diagram: { type: "cap", caption: "CAP theorem — the real choice is CP vs AP when partitions occur", intro: "In any distributed system, a network partition can occur where two parts of the cluster can't communicate. When that happens, you face a forced choice: refuse requests that can't be guaranteed correct (CP — stay consistent), or return possibly stale data and keep serving (AP — stay available). You cannot be both. CAP theorem formalises this unavoidable tradeoff. For a banking system, the answer differs by data type: account balances demand consistency, while product catalogues can tolerate staleness." },
+    setup: {
+      desc: "Starts Redis and the lab database; the starter already has the Redis and cache dependencies and a 30 s TTL. No lab kit? Use the manual setup in Lab 1.",
+      steps: [
+        { text: "Start Redis and Postgres:", code: "./labs/lab.sh up db redis", lang: "bash" },
+        { text: "Run the starter app:", code: "./labs/lab.sh app db,redis", lang: "bash" },
+        { text: "Make redis-cli work without installing it (run in each terminal you use):", code: "redis-cli() { docker exec -i redis-lab redis-cli \"$@\"; }", lang: "bash" }
+      ]
+    },
     labs: [
       {
         num: 1, title: "Redis cache-aside — implement and break it",
         goal: "Implement caching correctly, then deliberately kill Redis and verify your service degrades gracefully rather than crashing.",
         setup: {
-          desc: "Start a Redis container and add Spring Cache dependencies.",
+          desc: "With the lab kit, skip these steps: Redis, the dependencies and the configuration are already there. They are the fallback for your own app.",
           steps: [
             { code: "docker run --name redis-lab -p 6379:6379 -d redis:7-alpine", lang: "bash" },
             {
@@ -141,7 +148,7 @@ TTL accounts::42`,
           }
         ],
         hints: [
-          { label: "Graceful Redis fallback", body: "Add a CacheErrorHandler bean that logs errors but does not rethrow them: @Override public void handleCacheGetError(RuntimeException e, Cache cache, Object key) { log.warn('Cache read error, falling through to DB: {}', e.getMessage()); }. Register it via @Configuration implementing CachingConfigurerSupport. Now cache failures fall through to the real method silently." }
+          { label: "Graceful Redis fallback", body: "Add a CacheErrorHandler bean that logs errors but does not rethrow them: @Override public void handleCacheGetError(RuntimeException e, Cache cache, Object key) { log.warn('Cache read error, falling through to DB: {}', e.getMessage()); }. Register it via @Configuration implementing CachingConfigurer. Now cache failures fall through to the real method silently." }
         ],
         solution: null
       },
@@ -149,7 +156,7 @@ TTL accounts::42`,
         num: 2, title: "Cache failure modes — stampede, penetration, avalanche",
         goal: "Reproduce each classic cache failure with parallel requests, measure it by counting real DB loads, then fix it and measure again.",
         setup: {
-          desc: "Reuse the Redis container and Spring project from lab 1. Add a deliberately slow 'DB' with a load counter, and a controller. Set time-to-live to 10s in application.yml for this lab.",
+          desc: "Reuse Redis and the Spring project from lab 1. Add a deliberately slow 'DB' with a load counter, and a controller. This lab needs a 10 s TTL: restart the starter with SPRING_CACHE_REDIS_TIMETOLIVE=10s ./labs/lab.sh app db,redis (in your own app, set time-to-live to 10s in application.yml). After docker stop redis-lab, restart it with ./labs/lab.sh up redis.",
           steps: [
             {
               text: "Product record and service. The sleep stands in for an expensive query; the counter is how you measure DB pressure:",

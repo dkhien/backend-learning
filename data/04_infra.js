@@ -20,16 +20,46 @@ export default {
       "Build a Docker Compose stack (app + Postgres + Redis) with proper health checks",
       "Understand the JVM + container memory limit interaction that causes OOMKill"
     ],
-    diagram: { type: "docker-layers", caption: "Docker image layers — build cache and change frequency", intro: "Docker builds images as a stack of layers, and layers are cached. If a layer hasn't changed since the last build, Docker reuses it from cache — turning a five-minute rebuild into a ten-second one. The trap: if you COPY your fat jar in one instruction, changing any source file invalidates the entire layer including all 100MB of Maven dependencies. Understanding layer ordering lets you ensure that only your 200KB application layer rebuilds on every commit." },
-    labs: [
+    story: "A one-line typo fix takes nine minutes to ship because every build re-uploads a 100 MB jar, dependencies included. On Friday the same image starts in production with a 512 MB limit and default JVM settings, and the container is killed under load with nothing in the application log. Both problems come from not knowing what is inside the image and how the JVM sees its container.",
+    intuition: {
+      analogy: "An image is a stack of transparent sheets. Each Dockerfile instruction draws on a new sheet, and a rebuild reuses every sheet from the bottom up until it reaches the first one that changed. So put the drawing you rarely touch (dependencies) at the bottom and the one you redraw all day (your classes) on top.",
+      breaks: "Sheets can be swapped one at a time; cache layers cannot. After the first changed instruction, every later one is rebuilt even if its own files are identical. A file deleted in a later layer is only hidden, so it still takes space and a copied secret can still be extracted. And the cache lives on a builder: a fresh CI runner starts empty unless you export or import the cache."
+    },
+    viz: ["docker-cache"],
+    setup: {
+      desc: "Package the starter app. Stop the lab kit first so ports 5432, 6379 and 8080 are free for your own Compose stack. All commands start at the repository root. No lab kit? Use the manual command in Lab 1.",
+      steps: [
+        {
+          text: "Stop the lab kit and build the jar. It produces target/myapp.jar, the name the Dockerfile uses; run the Docker commands of this week from labs/starter.",
+          os_tabs: [
+            { os: "macOS / Linux", lang: "bash", code:
+`./labs/lab.sh down
+cd labs/starter
+./mvnw clean package -DskipTests` },
+            { os: "Windows (PowerShell)", lang: "bash", code:
+`.\\labs\\lab.ps1 down
+cd labs\\starter
+.\\mvnw.cmd clean package -DskipTests` }
+          ]
+        }
+      ]
+    },
+    qa: [
+      { q: "Why does the order of Dockerfile instructions matter?", a: "The build reuses cached layers until the first instruction whose inputs changed, then rebuilds everything after it. Putting stable things first (base image, dependencies) and volatile things last (your classes) keeps rebuilds, pushes and pulls small. The price is a longer Dockerfile that has to follow the build tool's layout." },
+      { q: "What does a multi-stage build give you?", a: "One stage has the tools (JDK, build or extract step) and the final stage copies only the results onto a slim JRE image. The runtime image is smaller and has less to attack. You pay with a harder debugging story: tools you expect may be missing from the final image." },
+      { q: "Why not set MaxRAMPercentage to 100?", a: "The container limit covers the whole process, and the heap is only part of it: Metaspace, thread stacks, code cache and direct buffers also need memory. With no headroom the kernel OOM-kills the container. A lower percentage wastes some memory but buys stability; 75 is a starting point to verify by measuring." },
+      { q: "depends_on with service_healthy versus retry logic in the app: which do you need?", a: "The health condition only orders startup in Compose; it does nothing when the database restarts later and it does not exist in Kubernetes. Retries and reconnecting pools handle runtime failures but add code and configuration. Use the condition for a pleasant local stack and rely on app resilience in production." },
+      { q: "Layered jar versus copying the fat jar?", a: "Layered: a code change rebuilds and pushes only the small application layer. Fat jar: simpler Dockerfile, but every change replaces the whole jar layer including all dependencies. For a frequently deployed service the extra build stage pays off." }
+    ],
+        labs: [
       {
         num: 1, title: "Write your own production Dockerfile",
         goal: "Start with a naive Dockerfile, measure its problems, then improve it step by step. The complete solution is hidden — try to reach it yourself using the exploration steps and the docs.",
         setup: {
-          desc: "Use the banking-app from Week 3. Package it as a fat jar — this is the jar file your Dockerfile will use.",
+          desc: "Use the jar built in the week setup (labs/starter/target/myapp.jar) and write your Dockerfile in labs/starter.",
           steps: [
             {
-              text: "From the banking-app project root:",
+              text: "No lab kit? Build your banking-app from Week 3 instead, from its project root (the Dockerfile expects target/myapp.jar):",
               code: "mvn clean package -DskipTests",
               lang: "bash"
             }
@@ -45,6 +75,7 @@ docker image ls my-app:naive`,
             note: "This is your baseline. A naive Dockerfile typically produces a 300–500MB image. Note the build time — you'll compare this after improvements."
           },
           {
+            predict: { ask: "With COPY of the whole fat jar, you change one line of Java. How much of the image is rebuilt and pushed again?", answer: "The whole jar layer, so roughly all the dependencies too, although only a few kilobytes changed. The base image layers stay cached. Docker's cache works per instruction, not per file inside the jar." },
             text: "Change one source file and rebuild. Which layers were rebuilt? How long did it take? This is the layer cache problem that multi-stage builds solve.",
             note: "With a naive COPY target/*.jar approach, changing any source file rebuilds the entire layer including all 100MB of Maven dependencies. The goal is to make code changes only rebuild the tiny 'application classes' layer."
           },
@@ -52,7 +83,7 @@ docker image ls my-app:naive`,
             text: "Research Spring Boot layertools. Run this to see how Spring Boot splits your fat jar into layers:",
             code: "java -Djarmode=layertools -jar target/myapp.jar list",
             lang: "bash",
-            note: "You should see: dependencies, spring-boot-loader, snapshot-dependencies, application. 'dependencies' changes only when pom.xml changes. 'application' changes on every build. This informs your COPY instruction order."
+            note: "Newer Spring Boot versions prefer -Djarmode=tools and mark layertools deprecated; it still works with the starter's version. You should see: dependencies, spring-boot-loader, snapshot-dependencies, application. 'dependencies' changes only when pom.xml changes. 'application' changes on every build. This informs your COPY instruction order."
           },
           {
             text: "Research the JVM container memory problem. What happens when -Xmx is not set and your JVM runs in a 512MB container on a 32GB host? Which JVM flag makes the heap respect the container limit? Why should you not set it to 100%?",
@@ -63,7 +94,7 @@ docker image ls my-app:naive`,
           }
         ],
         hints: [
-          { label: "Multi-stage structure and JVM flags", body: "Stage 1 (builder): FROM eclipse-temurin:21-jdk-alpine AS builder — copy the fat jar and run layertools extract. Stage 2 (runtime): FROM eclipse-temurin:21-jre-alpine — add a non-root user, copy layers in order (dependencies → spring-boot-loader → snapshot-dependencies → application). ENTRYPOINT: java -XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:+UseZGC org.springframework.boot.loader.JarLauncher. The 75% leaves 25% for Metaspace, thread stacks, and direct buffers." }
+          { label: "Multi-stage structure and JVM flags", body: "Stage 1 (builder): FROM eclipse-temurin:21-jdk-alpine AS builder — copy the fat jar and run layertools extract. Stage 2 (runtime): FROM eclipse-temurin:21-jre-alpine — add a non-root user, copy layers in order (dependencies → spring-boot-loader → snapshot-dependencies → application). ENTRYPOINT: java -XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:+UseZGC org.springframework.boot.loader.launch.JarLauncher (Spring Boot 3.2+ class name). The 75% leaves 25% for Metaspace, thread stacks, and direct buffers." }
         ],
         solution: {
           lang: "dockerfile",
@@ -93,22 +124,25 @@ ENTRYPOINT ["java", \\
   "-XX:MaxRAMPercentage=75.0", \\
   "-XX:+UseZGC", \\
   "-Djava.security.egd=file:/dev/./urandom", \\
-  "org.springframework.boot.loader.JarLauncher"]`
+  "org.springframework.boot.loader.launch.JarLauncher"]`
         }
       },
       {
         num: 2, title: "Docker Compose local stack with health checks",
         goal: "Build a complete local stack (app + Postgres + Redis) without the solution first. Deliberately hit the startup race condition, observe it, then fix it with health checks.",
         setup: {
-          desc: "Use the Docker image you built in Lab 1 (my-banking-app:latest). The docker-compose.yml will orchestrate that image alongside Postgres and Redis.",
+          desc: "Build your Lab 1 Dockerfile as my-banking-app:latest. The docker-compose.yml will run that image alongside Postgres and Redis. With labs/starter the app service also needs SPRING_PROFILES_ACTIVE=db,redis and SPRING_LIQUIBASE_ENABLED=false (its Liquibase precondition halts on an empty database).",
           steps: [{
-            text: "Make sure you have the image built from Lab 1:",
-            code: "docker images | grep my-banking-app",
+            text: "From labs/starter, build the image and check it exists:",
+            code:
+`docker build -t my-banking-app:latest .
+docker images | grep my-banking-app`,
             lang: "bash"
           }]
         },
         explore: [
           {
+            predict: { ask: "You list postgres before app in the file but add no health check. Is the database ready when the app connects?", answer: "Not necessarily. Without a condition, Compose only controls start order of containers, not readiness of the process inside. Whether you see a failure depends on timing: a first-time database initialisation is slow enough that the app can lose the race, a warm volume often hides it." },
             text: "Write a docker-compose.yml with your app (image: my-banking-app:latest), Postgres, and Redis. Start it — what race condition appears when all three start simultaneously?",
             note: "Your app will try to connect to Postgres before Postgres is ready to accept connections. Spring Boot will fail with 'Connection refused' and exit. Without restart policies or health checks, this is unrecoverable."
           },
@@ -127,9 +161,11 @@ ENTRYPOINT ["java", \\
 `version: '3.9'
 services:
   app:
-    build: .
+    image: my-banking-app:latest
     ports: ["8080:8080"]
     environment:
+      SPRING_PROFILES_ACTIVE: db,redis
+      SPRING_LIQUIBASE_ENABLED: "false"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/bankdb
       SPRING_DATASOURCE_USERNAME: bank
       SPRING_DATASOURCE_PASSWORD: secret
@@ -754,9 +790,21 @@ kubectl -n team-a get secret db-cred \\
       "Configure all three probe types (startup, readiness, liveness) correctly for a Spring Boot app",
       "Reproduce the cascading-restart failure caused by a misconfigured liveness probe"
     ],
+    story: "Your Compose stack runs fine on one server until that server reboots for patching and the payment API is simply gone. The next release stops the old container before the new one is ready, so customers see errors for a minute. Then a team adds a health check that queries the database, and one short database blip restarts every instance at once.",
+    intuition: {
+      analogy: "A restaurant manager with a staffing plan. The plan says three waiters on the floor; if one goes home, the manager calls in another. A waiter who is busy restocking is skipped for new tables (readiness), while one who has fainted is replaced (liveness).",
+      breaks: "A manager uses judgement; Kubernetes only runs the checks you wrote. A liveness probe that depends on the database will replace every healthy waiter because the kitchen is closed. A replacement Pod is a new object with a new name and IP, and nothing it held in memory or local disk comes with it."
+    },
+    qa: [
+      { q: "What does Kubernetes give you that Docker Compose does not?", a: "Continuous reconciliation across several nodes: rescheduling after a node failure, rolling updates, rollbacks and stable Service addresses. Compose is far simpler and enough for local development or one small host. The price of Kubernetes is operational complexity and a lot more configuration." },
+      { q: "Pod, ReplicaSet, Deployment: how do they relate?", a: "A Pod runs the containers, a ReplicaSet keeps a number of matching Pods alive, and a Deployment manages ReplicaSets to do rolling updates and rollback. You normally edit only the Deployment. Bare Pods are fine for a throwaway debug session but are not recreated when deleted or when their node fails." },
+      { q: "Readiness versus liveness probe?", a: "Readiness failure removes the Pod from Service endpoints without restarting it; liveness failure restarts the container. Use readiness for temporary inability to serve and liveness only for states a restart can fix. An aggressive liveness probe can turn slowness into an outage." },
+      { q: "Why should liveness not check the database?", a: "A restart cannot repair an external dependency, so all replicas restart together, lose warm caches and reconnect at once when the database returns. Keep liveness about the process itself. Putting the database in readiness is a trade-off too: if it is down, every Pod leaves the Service and callers get no response from the app at all instead of a controlled error." },
+      { q: "Why use a startup probe instead of a large initialDelaySeconds?", a: "The startup probe holds back liveness and readiness until it succeeds once, so a slow start is tolerated while later failures are still detected quickly. A long initial delay is a fixed guess: too short causes restart loops, too long wastes time on every start." }
+    ],
     diagram: { type: "k8s-arch", caption: "Kubernetes architecture — control plane + worker nodes", intro: "Before deploying anything, you need a mental model of the cluster itself. Kubernetes is split into a control plane (the brain — decides what should run) and worker nodes (the muscle — actually run it). Every kubectl command you issue goes to the API Server on the control plane. The rest of the system responds by reconciling real cluster state to match what you declared. This declarative model is the fundamental difference from Docker Compose." },
     setup: {
-      desc: "All K8s labs in Weeks 10–13 run on minikube — a single-node Kubernetes cluster on your laptop. Install the tools below once, then you are set for all four weeks.",
+      desc: "All K8s labs in Weeks 9b–13 run on minikube — a single-node Kubernetes cluster on your laptop. Install the tools below once, then you are set for all these weeks.",
       steps: [
         {
           text: "Install minikube. Requires Docker Desktop to be running as the container driver.",
@@ -804,15 +852,18 @@ kubectl get nodes
           lang: "bash"
         },
         {
-          text: "Point Docker to minikube's internal registry so images built locally are visible inside the cluster:",
+          text: "Package the starter app, point Docker to minikube's daemon and build your image with your Week 9 Dockerfile. Start at the repository root. No lab kit? Run the docker commands in your own banking-app project.",
           os_tabs: [
             { os: "macOS / Linux", lang: "bash", code:
-`eval $(minikube docker-env)
-# Build your app image (from the Week 9 Dockerfile)
+`cd labs/starter
+./mvnw clean package -DskipTests
+eval $(minikube docker-env)
 docker build -t my-banking-app:v1 .
 docker images | grep my-banking-app` },
             { os: "Windows (PowerShell)", lang: "bash", code:
-`& minikube -p minikube docker-env | Invoke-Expression
+`cd labs\\starter
+.\\mvnw.cmd clean package -DskipTests
+& minikube -p minikube docker-env | Invoke-Expression
 docker build -t my-banking-app:v1 .
 docker images | Select-String my-banking-app` }
           ]
@@ -874,6 +925,7 @@ kubectl describe deployment banking-app
             note: "The Deployment manages the ReplicaSet. The ReplicaSet manages Pods. You only interact with the Deployment — the rest is automatic."
           },
           {
+            predict: { ask: "You delete the only pod of the Deployment. What comes back, and is it the same pod?", answer: "A new pod with a different name and IP, created by the ReplicaSet because the actual count dropped below the desired one. The old pod is not restarted. Anything it kept in memory or on its own filesystem is gone." },
             text: "Experience self-healing: delete the pod manually and watch K8s restart it.",
             code:
 `# Get the pod name
@@ -895,7 +947,7 @@ kubectl scale deployment banking-app --replicas=1`,
           }
         ],
         hints: [
-          { label: "Pod stuck in CrashLoopBackOff", body: "kubectl logs <pod-name> — check the last 20 lines. Most common cause: the container starts but the app fails (missing environment variables for DB connection, wrong classpath). For a Spring Boot app that can't reach a DB, it may crash on startup. Quick fix for this lab: add spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration to skip DB autoconfiguration." }
+          { label: "Pod stuck in CrashLoopBackOff", body: "kubectl logs <pod-name> — check the last 20 lines. Most common cause: the container starts but the app fails (missing environment variables for DB connection, wrong classpath). For a Spring Boot app that can't reach a DB, it may crash on startup. Quick fix for this lab: add spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration to skip DB autoconfiguration. With labs/starter you do not need this: its default profile runs without a database." }
         ],
         solution: null
       },
@@ -951,6 +1003,16 @@ curl http://localhost:8080/actuator/health`,
         goal: "This lab is the prerequisite for Week 10A. Configure all three probe types correctly, then deliberately misconfigure liveness to check the database. Watch the cascading-restart failure that brings down your entire app when the DB is unreachable.",
         explore: [
           {
+            text: "Give the pods a database to lose: run Postgres inside the cluster as postgres-svc, then add these environment variables to your container spec and apply.",
+            code:
+`kubectl create deployment postgres --image=postgres:16-alpine
+kubectl set env deployment/postgres POSTGRES_PASSWORD=lab
+kubectl expose deployment postgres --name=postgres-svc --port=5432
+kubectl rollout status deployment/postgres`,
+            lang: "bash",
+            note: "Environment variables for the app container: SPRING_PROFILES_ACTIVE=db, SPRING_LIQUIBASE_ENABLED=\"false\" (the starter's Liquibase precondition halts on an empty database) and SPRING_DATASOURCE_URL=jdbc:postgresql://postgres-svc:5432/postgres. User and password come from the starter's db profile; with your own app, set them too. The full YAML is in the solution below."
+          },
+          {
             text: "Add a startup probe to your Deployment. Spring Boot can take 30–60 seconds to start (loading context, running Liquibase, establishing pool). A startup probe gives it time without triggering liveness failures during startup.",
             code:
 `# Add this to your container spec in deployment.yaml:
@@ -973,7 +1035,7 @@ startupProbe:
   initialDelaySeconds: 10
   periodSeconds: 5`,
             lang: "yaml",
-            note: "Apply the updated deployment.yaml, then stop your Postgres container: docker stop pg-lab. Watch the pod status. It should go NotReady but NOT restart — the app is still running, it's just not healthy enough to receive traffic."
+            note: "Apply the updated deployment.yaml, then stop the database: kubectl scale deployment postgres --replicas=0. Watch the pod status. It should go NotReady but NOT restart — the app is still running, it's just not healthy enough to receive traffic. Restore it with --replicas=1 before the next step."
           },
           {
             text: "Add a liveness probe. Liveness should only verify that the JVM process itself is responsive — NOT that DB is reachable. Spring Boot Actuator provides a dedicated /actuator/health/liveness endpoint for this purpose.",
@@ -990,22 +1052,15 @@ startupProbe:
             note: "Spring Boot Actuator separates liveness (/actuator/health/liveness) from readiness (/actuator/health/readiness) for exactly this reason. Add to application.yml: management.health.livenessstate.enabled: true and management.health.readinessstate.enabled: true"
           },
           {
-            text: "Reproduce the cascading restart failure. Change the liveness probe path to /actuator/health (which includes DB health). Stop your Postgres container. Watch what happens.",
+            predict: { ask: "Liveness now includes the database check and the database goes down. What happens to your replicas, and does restarting help?", answer: "After failureThreshold consecutive failures each container is restarted, and since all share the database they do it at roughly the same time. Restarting cannot help because the fault is outside the pod; repeated restarts end in CrashLoopBackOff with growing delays." },
+            text: "Reproduce the cascading restart failure. Change the liveness probe path to /actuator/health (which includes DB health). Stop the database. Watch what happens.",
             code:
-`# Change liveness probe path from /actuator/health/liveness to /actuator/health
-# Apply the broken config:
-kubectl apply -f deployment.yaml
-
-# Now stop Postgres:
-docker stop pg-lab
-
-# Watch the chaos:
+`kubectl apply -f deployment.yaml
+kubectl scale deployment postgres --replicas=0
 kubectl get pods -w
-
-# Describe the pod — find the liveness probe failure in Events:
 kubectl describe pod <pod-name>`,
             lang: "bash",
-            note: "DB goes down → liveness probe calls /actuator/health → DB health check fails → probe returns 500 → K8s restarts the pod → new pod starts, connects to DB... wait, DB is still down → liveness fails again → restart again. All replicas enter this cycle. Even when the DB recovers, newly started pods may take time to reconnect, extending the outage. This is a real production incident pattern."
+            note: "DB goes down → liveness probe calls /actuator/health → DB health check fails → probe returns 503 → K8s restarts the pod → new pod starts, connects to DB... wait, DB is still down → liveness fails again → restart again. All replicas enter this cycle. Even when the DB recovers, newly started pods may take time to reconnect, extending the outage. This is a real production incident pattern. Afterwards run kubectl scale deployment postgres --replicas=1 and restore the liveness path."
           }
         ],
         hints: [
@@ -1035,8 +1090,12 @@ spec:
         ports:
         - containerPort: 8080
         env:
+        - name: SPRING_PROFILES_ACTIVE
+          value: db
+        - name: SPRING_LIQUIBASE_ENABLED
+          value: "false"
         - name: SPRING_DATASOURCE_URL
-          value: jdbc:postgresql://postgres-svc:5432/bankdb
+          value: jdbc:postgresql://postgres-svc:5432/postgres
         resources:
           requests:
             memory: "512Mi"
@@ -1095,6 +1154,18 @@ spec:
       "Configure HPA and observe pod autoscaling under load",
       "Understand why CPU-based HPA is wrong for I/O-bound services"
     ],
+    story: "A service restarts a few times a day and its logs end mid-sentence: no exception, no shutdown message. Someone raises the heap, which makes it worse. Weeks later a campaign triples traffic; the autoscaler watches CPU, sees 15 percent while every request waits for a database connection, and adds nothing.",
+    intuition: {
+      analogy: "Requests are the seat you reserve on a train; limits are the luggage size the conductor enforces. The scheduler seats you by reservation, not by what you actually carry. Autoscaling is adding carriages when a gauge you chose says the train is crowded.",
+      breaks: "A conductor argues first; the kernel does not: exceed the memory limit and the process is killed. Exceeding the CPU limit only throttles you, so the two limits fail very differently. And more carriages do not help if the bottleneck is the single track, such as a database with a fixed number of connections."
+    },
+    qa: [
+      { q: "Requests versus limits?", a: "Requests are what the scheduler reserves on a node; limits are the ceiling enforced at runtime. Over the memory limit the container is OOM-killed, over the CPU limit it is throttled. Low requests pack nodes densely but risk contention and eviction; high requests are safe but pay for idle capacity." },
+      { q: "Is Guaranteed QoS always right?", a: "Guaranteed (requests equal limits for CPU and memory on every container) gives the most predictable behaviour and makes the Pod among the last to be evicted. The cost is no bursting and more reserved capacity. Many teams set memory request equal to limit and handle CPU more loosely, which makes the Pod Burstable." },
+      { q: "How do you recognise an OOMKill?", a: "kubectl describe pod shows Last State Terminated with reason OOMKilled and exit code 137. The application log usually says nothing because the process gets SIGKILL. A Java OutOfMemoryError is different: the JVM itself reports that the heap or another area is full." },
+      { q: "Why can CPU-based HPA fail for a Java service?", a: "An I/O-bound service saturates on connections or threads while CPU stays low, so no scaling happens. At startup, JIT compilation can spike CPU and mislead in the other direction. Custom metrics such as queue depth or consumer lag follow load better but need a metrics pipeline to maintain." },
+      { q: "Why does HPA scale down slowly?", a: "By default it uses a 300 second stabilisation window for scale-down, taking the highest recommendation in that window. This avoids flapping when load is spiky. You pay for extra Pods for a few minutes." }
+    ],
     diagram: { type: "k8s-probes", caption: "K8s probe types — the foundation configured in Week 10 that directly affects resource behaviour", intro: "The three probe types from Week 10 interact directly with resource configuration and autoscaling. A liveness probe with a timeout shorter than a GC pause restarts healthy pods. A slow readiness probe delays when newly scaled pods start serving traffic. The diagram below is a reference — make sure you understand each probe's failure action before continuing with resource sizing and HPA." },
     setup: {
       desc: "Start minikube with the metrics-server addon (required for HPA), then build two versions of your app image to test rolling upgrades.",
@@ -1108,16 +1179,19 @@ kubectl top nodes`,
           lang: "bash"
         },
         {
-          text: "Build v1 and v2 images — use your Dockerfile from Week 9:",
+          text: "Build v1 and v2 images with your Week 9 Dockerfile. Start at the repository root. No lab kit? Run the same docker commands in your own banking-app project.",
           code:
-`eval $(minikube docker-env)
-
-# Build v1
-docker build -t my-banking-app:v1 .
-
-# Make a trivial change (e.g. edit a log message), then build v2
+`cd labs/starter
+./mvnw clean package -DskipTests
+eval $(minikube docker-env)
+docker build -t my-banking-app:v1 .`,
+          lang: "bash"
+        },
+        {
+          text: "Make a trivial change (for example a log message), package again and build v2:",
+          code:
+`./mvnw clean package -DskipTests
 docker build -t my-banking-app:v2 .
-
 docker images | grep my-banking-app`,
           lang: "bash"
         }
@@ -1129,6 +1203,7 @@ docker images | grep my-banking-app`,
         goal: "Memory misconfiguration is one of the most common platform team problems. Pods restart mysteriously. Logs show nothing. The cause is OOMKill — the kernel silently kills the process when it exceeds its memory limit. Learn to reproduce it, diagnose it, and set limits correctly.",
         explore: [
           {
+            predict: { ask: "With a 128Mi limit, what will the application log show when the container dies?", answer: "Usually nothing about the cause: the kernel sends SIGKILL, so the log just stops. The evidence is in the Pod status (OOMKilled, exit code 137)." },
             text: "Use the Deployment YAML from Week 10 Lab 3. Edit the resources section to set an intentionally undersized memory limit. Apply it and watch what happens.",
             code:
 `# Edit the resources block in your deployment.yaml:
@@ -1218,6 +1293,7 @@ hey -n 10000 -c 50 http://localhost:8080/actuator/health` }
             ]
           },
           {
+            predict: { ask: "The load stops completely. Do the extra pods disappear within a few seconds?", answer: "No. Scale-down waits for the stabilisation window, 300 seconds by default, on top of the metrics delay. Scale-up reacts much faster by design." },
             text: "Observe scale-down behaviour. After stopping the load, how long does it take for pods to scale back down? Why the delay?",
             code:
 `# Stop the load test (Ctrl+C), then watch
@@ -1271,13 +1347,25 @@ kubectl get hpa -w`,
       "Classify migration types (add column, rename, drop) as rolling-safe or blue-green-required",
       "Simulate blue-green deployment using slot labels and a Service selector switch"
     ],
-    diagram: null,
+    story: "A release renames a column. During the rolling update the old pods are still serving and every one of their queries fails until the last of them is replaced. The team rolls back, but the migration has already run, so now all pods fail.",
+    intuition: {
+      analogy: "Replacing a bridge that traffic is using. Rolling swaps it plank by plank, blue-green builds a second bridge and moves the signpost, canary lets a few cars try the new one first. The database is the river bank both bridges stand on.",
+      breaks: "Two bridges can be independent; blue and green usually share one database, so a schema change reaches both at once. Moving the signpost back restores the code, not the data or schema that the new version already changed."
+    },
+    qa: [
+      { q: "Rolling, blue-green, canary: how do you choose?", a: "Rolling is the cheap default but runs two versions side by side during the update. Blue-green switches all traffic at once with a fast switch back, at the price of double capacity. Canary limits the blast radius to a small share of traffic but needs traffic splitting and good metrics to judge it." },
+      { q: "Why do rolling deployments constrain migrations?", a: "Old and new code use the same schema at the same time, so every change must work with both. Additive changes usually qualify; renames and drops do not until nothing uses the old shape." },
+      { q: "What is expand-contract?", a: "First add the new structure while keeping the old, then move code and data across, and remove the old only when no running or rollback version needs it. You gain safety and a rollback path, and pay with several releases and temporary duplication." },
+      { q: "Does blue-green make destructive migrations safe?", a: "Not with a shared database: dropping or renaming breaks whichever side still uses the old shape, including your rollback target. You still need expand-contract, or a maintenance window. Separate databases avoid the sharing but create a data synchronisation problem." },
+      { q: "Should migrations run on application startup?", a: "It is simple and Liquibase's lock stops concurrent runs, but a long migration delays startup, can trip probes and ties schema changes to pod restarts. A separate job before the rollout gives more control at the cost of another pipeline step." }
+    ],
     labs: [
       {
         num: 1, title: "Deployment strategies and DB migrations",
         goal: "Three deployment strategies exist. Your choice of strategy constrains what DB migrations you can run safely. Understanding this is critical for the platform team — a wrong choice causes production incidents.",
         explore: [
           {
+            predict: { ask: "During the rolling update, can one user get a V1 response and then a V2 response?", answer: "Yes. Ready pods of both versions are behind the same Service until the rollout finishes, so consecutive requests can land on different versions. APIs and schema must tolerate that." },
             text: "Deploy V1 first (use the Deployment YAML from Week 10 Lab 3 with image: my-banking-app:v1), then trigger a rolling update to V2 and watch the overlap window.",
             code:
 `# Apply with v1 image
@@ -1298,15 +1386,10 @@ kubectl get pods -w`,
             note: "The three phases ensure that at no point does running code reference a column that does not exist — even during a rolling deploy with V1 and V2 simultaneously live. Phase 1 (expand): add new column 'status', V2 writes to both. Phase 2 (contract — once V1 is gone): migrate data, drop old column 'txn_status'."
           },
           {
-            text: "Simulate blue-green by creating two Deployments with a slot label. The Service selector controls which one receives traffic.",
+            predict: { ask: "You switch the selector from blue to green. What happens to the blue pods?", answer: "Nothing: they keep running, they just drop out of the Service endpoints. That is why switching back is fast. Requests and connections already open to blue can still finish or linger there." },
+            text: "Simulate blue-green by creating two Deployments with a slot label. The Service selector controls which one receives traffic. Copy deployment.yaml from Week 10 into deployment-blue.yaml and deployment-green.yaml. Give each its own metadata.name (banking-app-blue, banking-app-green), add slot: blue or green to both selector.matchLabels and template labels, and use image v1 for blue and v2 for green.",
             code:
-`# deployment-blue.yaml: copy deployment.yaml from Week 10
-# Add slot: blue to spec.template.metadata.labels
-# Set image to my-banking-app:v1
-
-# deployment-green.yaml: same, but slot: green, image: v2
-
-kubectl apply -f deployment-blue.yaml
+`kubectl apply -f deployment-blue.yaml
 kubectl apply -f deployment-green.yaml
 
 # Point Service at blue
@@ -1319,11 +1402,11 @@ kubectl get endpoints banking-app-svc
 kubectl patch service banking-app-svc \
   -p '{"spec":{"selector":{"app":"banking-app","slot":"green"}}}'`,
             lang: "bash",
-            note: "Blue-green has no V1/V2 overlap. You can run destructive migrations safely: run the migration while blue is serving traffic, then switch to green. Rollback = patch selector back to blue. Downside: double infrastructure cost during the transition."
+            note: "Blue-green has no overlap in user traffic, but both slots normally share one database, so a destructive migration still breaks blue while it serves and breaks your rollback. Keep migrations backward compatible (expand-contract). Rollback = patch selector back to blue. Downside: double infrastructure cost during the transition."
           },
           {
             text: "For each of the following migration types, decide: rolling or blue-green? Explain your reasoning for each. (a) Add a nullable column. (b) Rename a column. (c) Change a column from VARCHAR to TEXT. (d) Add an index (CREATE INDEX CONCURRENTLY). (e) Drop a table.",
-            note: "Answers: (a) Rolling — additive, V1 ignores the new column. (b) Blue-green or expand-contract — V1 breaks if it queries the old name after rename. (c) Depends on DB — in Postgres, VARCHAR to TEXT is a type-compatible change and may be safe rolling. (d) Rolling — CONCURRENTLY does not lock the table. (e) Blue-green only — destructive, V1 will break immediately."
+            note: "Answers: (a) Rolling — additive, V1 ignores the new column. (b) Expand-contract — V1 breaks if it queries the old name after rename; blue-green alone does not help with a shared database. (c) Depends on DB — in Postgres, VARCHAR to TEXT is a type-compatible change and may be safe rolling. (d) Rolling — CONCURRENTLY does not lock the table. (e) Contract step only — drop it in a later release, once no running or rollback version uses it."
           }
         ],
         hints: [
