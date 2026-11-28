@@ -20,12 +20,13 @@ Goal: a learner who has never seen the topic opens the visual and ALWAYS knows (
 - All strings through `vzI18n` en+vi (keys prefixed by viz name; identical key sets). Language switch re-mounts; no state needed across languages.
 - Test in the real browser harness (Playwright scripts in the scratchpad `pw/`): click through the guided path using ONLY the primary/NEXT button 15 times without error and screenshot step 1, a middle step and the break-it outcome at 1280×900 and 390×800; LOOK at the images and fix clutter.
 
-## Autoplay demo (anything that can run by itself, should)
-- When the visual first scrolls into view (IntersectionObserver, once), it AUTO-PLAYS the happy path in ≤ 12 s (about 1 step per 1.5–2 s) with the caption narrating each step and the step strip advancing; the NEXT line says "Watching the demo… click anywhere to take over."
-- ANY click/tap/keypress inside the visual stops the demo instantly at the current step and hands control to the learner (primary button pulses on the following action). Provide "↺ Watch again" to replay.
-- Respect `prefers-reduced-motion` (no autoplay; show step 1 with a pulsing primary button) and pause when the tab/viz is off-screen (use `vzTick`, which stops when disconnected; also check visibility).
-- Autoplay never runs the "Break it" part; the learner triggers failures themselves. Loops that illustrate ongoing flow (messages arriving, request streams, GC filling) may keep running gently while visible, with a visible Pause.
-- Provide a shared helper in viz/_common.js (`vzAutoplay(el, steps, opts)`) if the renderer agent has not; reuse it rather than writing timers per viz.
+## Guided demo: manual first, Play only when asked (replaces "autoplay")
+- NOTHING starts by itself: no IntersectionObserver autostart, no "Watching the demo…" text. Every visual mounts at step 1 with the NEXT line naming the first action and the primary button pulsing.
+- One idea per step. A step that introduces two new terms or two cause/effect links must be split (e.g. Kafka log: message appended, THEN it gets an offset, THEN the next offsets, THEN the bookmark, THEN reading moves it, THEN replay).
+- `vzAutoplay` gives a control row: **◀ Back · Next ▸ · ▶ Play demo**. Next/Back step manually (Back = `reset()` then a silent replay of the earlier steps, `el.__vzSilent`; keep animations instant when it is set). The viz's own buttons stay in sync through `opts.where()` or `ctl.notify(key)`; if they cannot, the row collapses to "↺ Watch again".
+- **Play** advances automatically only after the learner presses it. Per-step dwell = `max(4000 ms, 700 ms + 330 ms × words)` of the step caption (`vzDwellMs`), counted after the animation finishes. Any click/key inside the visual, scrolling it out of view or ⏸ Pause stops it (▶ Resume continues). Reaching the end shows "Done · ↺ Watch again". Under `prefers-reduced-motion` there is no Play, only Next/Back.
+- A run the learner started (a button that plays a sequence) must not swap captions faster than they can be read: use `vzSchedule` / `vzPace` (`vzReadMs` = max(2500, 500 + 280 ms × words)). Token/animation travel ≥ 700 ms; a state change that teaches something stays ≥ 1.2 s before the caption changes.
+- Break-it and predict parts are never auto-played (they are not in the demo step list). Ongoing-flow loops must not run on their own either.
 
 ## Terms are taught INSIDE the picture, never as a glossary
 - No term tables/cards as the way to learn a term. A term is introduced when its element first appears in the diagram: the element gets a visible label chip, flashes, and a one-line definition bubble anchored to it ("**Partition** — one ordered lane of the topic. One reader per group.", ≤ 12 words). Every labelled element is tappable: tap → same bubble again (progressive disclosure, one open at a time).

@@ -822,6 +822,12 @@ details.setup-block[open]>summary{margin-bottom:.5rem}
 .vz-expect>summary{cursor:pointer;font-weight:600;display:inline-block;min-height:26px;line-height:26px}
 .vz-expect[open]{padding:.35rem .7rem;border-left:3px solid var(--border2);background:var(--bg3);border-radius:6px;color:var(--text)}
 .vz-next{display:flex;align-items:baseline;gap:6px;font-size:14px;font-weight:600;line-height:1.5;margin:0 0 .6rem;padding:.5rem .8rem;border-radius:var(--radius);background:var(--accent-bg);border:1.5px solid var(--accent-lt);color:var(--text)}
+.vz-demo{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 .6rem;font-size:13px}
+.vz-demo-btn{font:inherit;font-weight:600;font-size:13px;padding:.3rem .7rem;border-radius:var(--radius);border:1.5px solid var(--border2);background:var(--bg);color:var(--text);cursor:pointer}
+.vz-demo-btn:hover:not([disabled]){border-color:var(--accent);color:var(--accent)}
+.vz-demo-btn[disabled]{opacity:.4;cursor:default}
+.vz-demo-btn.on{background:var(--accent-bg);border-color:var(--accent)}
+.vz-demo-pos{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
 .vz-next-label{font-weight:800;color:var(--accent);text-transform:uppercase;font-size:11.5px;letter-spacing:.06em;flex-shrink:0}
 .vz-steps{margin:0 0 .6rem}
 .vz-steps-list{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:6px}
@@ -1411,11 +1417,12 @@ Object.assign(VIZ, {
       const leaf = Object.keys(nodes).find(id => id[0] === 'l' && v >= nodes[id].range[0] && v <= nodes[id].range[1])
       const seq = [['root', t('lg_bt_c1', { v })], [branch, t('lg_bt_c2', { v, l: nodes[branch].label })], [leaf, t('lg_bt_c3', { l: nodes[leaf].label })], ['heap', t('lg_bt_c4')]]
       $('[data-chip]').textContent = t('lg_bt_chip', { n: 0 })
+      const at = vzSchedule(seq.map(x => x[1]))
       seq.forEach(([id, cap], i) => T.later(() => {
         g(id).style.opacity = '1'; vzFlash(g(id).querySelector('rect'))
         vzCaption(el, cap); $('[data-chip]').textContent = t('lg_bt_chip', { n: i + 1 })
         if (i === seq.length - 1) T.later(() => { vzCaption(el, t('lg_bt_c5', { n: seq.length })); busy = false; used++; guide() }, 900)
-      }, 200 + i * 800))
+      }, at[i]))
       guide()
     }
     function reset() { T.stop(); busy = false; used = 0; $$('.viz-val-btn').forEach(b => b.classList.remove('active')); Object.keys(nodes).concat('heap').forEach(id => { g(id).style.opacity = '1' }); $('[data-chip]').textContent = t('lg_bt_chip', { n: 0 }); vzCaption(el, t('lg_bt_c0')); guide() }
@@ -1600,6 +1607,7 @@ Object.assign(VIZ, {
     function clear() { el.querySelectorAll('.viz-arrow').forEach(a => a.remove()) }
     function go() {
       T.start(); clear(); busy = true
+      const tcpAt = vzSchedule(ev.map((e, i) => t('lg_tcp_c' + (i + 1))), 150)
       ev.forEach(([dir, label, y, c, ph], i) => T.later(() => {
         const a = document.createElement('div'); a.className = 'viz-arrow'
         a.style.cssText = `position:absolute;top:${y}px;left:0;right:0;display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;color:var(${c})`
@@ -1608,7 +1616,7 @@ Object.assign(VIZ, {
         $('#tcp-timeline').appendChild(a); vzFlash(a)
         vzCaption(el, t('lg_tcp_c' + (i + 1)))
         if (i === ev.length - 1) T.later(() => { busy = false; ran = true; guide() }, 500); else guide(ph)
-      }, 150 + i * 900))
+      }, tcpAt[i]))
       guide(0)
     }
     el.addEventListener('click', e => {
@@ -1645,11 +1653,12 @@ Object.assign(VIZ, {
     const clear = () => $$('.viz-proxy-box').forEach(b => { b.style.boxShadow = '' })
     function run(m) {
       T.start(); clear(); busy = true
+      const pxAt = vzSchedule(SC[m].map(x => t('lg_px_' + x[1])))
       SC[m].forEach(([who, key, c], i) => T.later(() => {
         clear(); const b = $('.viz-proxy-box.' + who); b.style.boxShadow = `0 0 0 2px var(${c})`; vzFlash(b)
         vzCaption(el, t('lg_px_' + key))
         if (i === SC[m].length - 1) { busy = false; ran[m] = true; guide() }
-      }, 200 + i * 1000))
+      }, pxAt[i]))
       guide()
     }
     el.addEventListener('click', e => {
@@ -1723,13 +1732,14 @@ VIZ.hpa = function (el) {
   function clear() { ;['cpu', 'pod', 'ph'].forEach(k => { $(`[data-l="${k}"]`).innerHTML = '' }); $('[data-warn]').hidden = true }
   function go() {
     T.start(); clear(); busy = true
+    const hpaAt = vzSchedule(P.map((x, i) => t('lg_hpa_c' + i)), 150)
     P.forEach(([cpu, pods, c], i) => T.later(() => {
       $('[data-l="cpu"]').appendChild(cell(cpu + '%', cpu > 50 ? '--red' : cpu > 30 ? '--amber' : '--green', cpu > 50 ? 'var(--red-bg)' : ''))
       $('[data-l="pod"]').appendChild(cell(t('lg_hpa_unit', { n: pods }), pods > 2 ? '--blue' : '--muted'))
       const ph = cell(t('lg_hpa_p' + i), c); $('[data-l="ph"]').appendChild(ph); vzFlash(ph)
       vzCaption(el, t('lg_hpa_c' + i))
       if (i === P.length - 1) T.later(() => { busy = false; ran = true; $('[data-warn]').hidden = false; guide() }, 500); else guide(stage[i])
-    }, 150 + i * 700))
+    }, hpaAt[i]))
     guide(0)
   }
   el.addEventListener('click', e => {
@@ -1877,7 +1887,7 @@ function mountViz(weekId, type) {
 // - No external libraries. Use CSS variables / .vz-* classes so all three themes work.
 // - Timers: use vzTick (stops itself when the element leaves the DOM, e.g. on language switch).
 // - Guidance (docs/superpowers/guides/visual-guide.md): vzSteps (step strip), vzNext (NEXT line),
-//   vzPrimary (the one pulsing button), vzFlash (highlight what changed), vzAutoplay (demo on first view).
+//   vzPrimary (the one pulsing button), vzFlash (highlight what changed), vzAutoplay (manual Back/Next + opt-in Play demo).
 //   The renderer calls vzGuide(el) after every mount: it pulses the first primary action + "Start here".
 
 function vzI18n(en, vi){ Object.assign(I18N_UI.en, en); Object.assign(I18N_UI.vi, vi) }
@@ -1978,7 +1988,7 @@ function vzIsActionBtn(b){
   if (vz === 'reset' || vz === 'replay') return false
   if (b.hasAttribute && b.hasAttribute('data-speed')) return false
   if (b.classList && (b.classList.contains('viz-btn-reset') || b.classList.contains('copy-btn'))) return false
-  if (b.closest && b.closest('.vz-speed')) return false
+  if (b.closest && (b.closest('.vz-speed') || b.closest('.vz-demo'))) return false
   return true
 }
 function vzFirstAction(el){
@@ -2006,84 +2016,201 @@ function vzGuide(el){
   ;['click', 'change', 'keydown'].forEach(ev => el.addEventListener(ev, done, true))
 }
 
-// Autoplay the happy path once when the viz first scrolls into view.
-// steps = [{ run(), caption?, ms? }]; opts = { ms=1700, delay=600, reset(), onStop(i, finished), next, replay=true }.
-// Any click/tap/keypress inside el stops it instantly. Honours prefers-reduced-motion, pauses off-screen,
-// stops for good when el leaves the DOM. Returns { start, stop, replay, running, index }.
+// Reading time for an animation the learner started themselves (a run that swaps captions on its own):
+// max(2500 ms, 500 ms + 280 ms per word). vzSchedule turns a list of captions into start offsets.
+function vzReadMs(text){ return Math.max(2500, 500 + 280 * vzWords(text)) }
+function vzSchedule(captions, first){
+  const out = []; let at = first == null ? 200 : first
+  ;(captions || []).forEach(c => { out.push(at); at += vzReadMs(c) })
+  return out
+}
+// Like vzTick, but every step waits vzReadMs(current caption) before the next one (clearInterval-compatible handle).
+function vzPace(el, fn){
+  const hold = () => { const c = el.querySelector && el.querySelector('.vz-caption-text'); return Date.now() + vzReadMs(c ? c.innerHTML : '') }
+  let nextAt = hold()   // the caller has just shown the first caption
+  const id = setInterval(() => {
+    if (!el.isConnected) { clearInterval(id); return }
+    const now = Date.now()
+    if (now < nextAt) return
+    fn()
+    nextAt = hold()
+  }, 150)
+  return id
+}
+
+// ── Guided demo: manual first, Play only when the learner asks ──────────────────────────
+// Words in a caption/HTML snippet, and the reading time we owe the learner per step.
+function vzWords(html){
+  const s = String(html == null ? '' : html).replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').trim()
+  return s ? s.split(/\s+/).length : 0
+}
+// Dwell before an automatic advance: max(4000 ms, 700 ms + 330 ms per word).
+function vzDwellMs(text){ return Math.max(4000, 700 + 330 * vzWords(text)) }
+
+// steps = [{ run(), caption?, key? }]  (run may return a Promise; `false` = refused, step not counted)
+// opts  = { reset() (required), onStop(i, finished), sync (viz reports progress via ctl.notify/setIndex),
+//           where() (current step index derived from the viz state), extraText() (extra words to read) }
+// Nothing starts by itself: a control row (◀ Back · Next ▸ · ▶ Play demo) steps manually; ▶ Play advances
+// automatically only after being pressed, waiting vzDwellMs(caption) per step; any click/key in the viz,
+// scrolling it out of view or ⏸ Pause stops it. Back = reset() + silent replay of steps 0..i-2 (el.__vzSilent).
+// prefers-reduced-motion: no Play button (manual only). Returns the controller.
 function vzAutoplay(el, steps, opts){
-  const o = Object.assign({ ms: 1700, delay: 600, replay: true }, opts || {})
-  let i = 0, timer = null, on = false, visible = false, started = false
+  const o = Object.assign({}, opts || {})
+  const n = (steps || []).length
+  let i = 0, playing = false, paused = false, busy = false, diverged = false, visible = true, timer = null, tk = 0
+  const reduced = vzReducedMotion()
   const clear = () => { if (timer !== null) { clearTimeout(timer); timer = null } }
-  const replayBtn = () => el.querySelector('.vz-replay')
-  const showReplay = show => { const b = replayBtn(); if (b) { if (show) b.removeAttribute('hidden'); else b.setAttribute('hidden', '') } }
-  function stop(finished){
-    if (!on) return
-    on = false; clear()
-    showReplay(true)
-    if (o.onStop) o.onStop(i, !!finished)
-    if (el.__vzGuidePending) { el.__vzGuidePending = false; vzGuide(el) }
+  const $ = s => el.querySelector(s)
+  let row = $('.vz-demo')
+  if (!row) {
+    row = vzSlot(el, 'vz-demo')
+    row.className = 'vz-demo'
+    row.innerHTML = `<button class="vz-demo-btn" data-demo="back">${t('vz_back')}</button>` +
+      `<button class="vz-demo-btn vz-demo-next" data-demo="next">${t('vz_nextbtn')}</button>` +
+      (reduced ? '' : `<button class="vz-demo-btn" data-demo="play">${t('vz_play_demo')}</button>`) +
+      `<span class="vz-demo-pos" aria-live="polite"></span>` +
+      `<button class="vz-demo-btn vz-replay" data-demo="replay" hidden>${t('vz_replay')}</button>`
   }
-  function tick(){
-    timer = null
-    if (!on) return
-    if (!el.isConnected) { on = false; return }
-    if (!visible) { timer = setTimeout(tick, 300); return }
-    if (i >= steps.length) { stop(true); return }
-    const s = steps[i]
-    try { s.run && s.run() } catch (e) { on = false; throw e }
-    if (s.caption) vzCaption(el, s.caption)
-    i++
-    timer = setTimeout(tick, s.ms || o.ms)
-  }
-  function start(){
-    if (on || !steps || !steps.length) return
-    on = true; started = true; i = 0
-    showReplay(false)
-    if (el.querySelector('.vz-start-bubble')) {   // the "Start here" guide waits for the demo to end
-      el.querySelectorAll('.vz-start-bubble').forEach(x => x.remove())
-      el.querySelectorAll('.vz-start').forEach(x => x.classList.remove('vz-start'))
-      el.__vzGuidePending = true
+  const btn = k => row.querySelector(`[data-demo="${k}"]`)
+  const setHidden = (b, h) => { if (b) { if (h) b.setAttribute('hidden', ''); else b.removeAttribute('hidden') } }
+  const setDis = (b, d) => { if (b) { if (d) b.setAttribute('disabled', ''); else b.removeAttribute('disabled') } }
+  function ui(){
+    const fin = i >= n, bk = btn('back'), nx = btn('next'), pl = btn('play'), rp = btn('replay'), pos = row.querySelector('.vz-demo-pos')
+    setHidden(bk, diverged); setHidden(nx, diverged); setHidden(pl, diverged || fin)
+    setDis(bk, i === 0 && !busy); setDis(nx, busy || fin)
+    if (pl) {
+      pl.textContent = playing ? t('vz_pause') : paused ? t('vz_resume') : t('vz_play_demo')
+      pl.classList.toggle('on', playing)
     }
-    vzNext(el, o.next || t('vz_demo'))
-    timer = setTimeout(tick, o.delay)
+    if (rp) { rp.textContent = fin && !diverged ? t('vz_done') + ' · ' + t('vz_replay') : t('vz_replay'); setHidden(rp, !(fin || diverged)) }
+    if (pos) pos.textContent = diverged ? '' : Math.min(i, n) + ' / ' + n
   }
-  function replay(){ stop(false); if (o.reset) o.reset(); start() }
-  const ctl = { start, stop: () => stop(false), replay, running: () => on, index: () => i }
+  function notifyStop(){ if (o.onStop) o.onStop(i, i >= n && !diverged); if (el.__vzGuidePending && !playing) { el.__vzGuidePending = false; vzGuide(el) } }
+  // Apply steps[idx]; cb(ok) after it (and its returned promise) finished; ignored if superseded.
+  function apply(idx, silent, cb){
+    const s = steps[idx], my = tk
+    el.__vzSilent = !!silent
+    let r
+    try { r = s.run && s.run() } catch (e) { el.__vzSilent = false; busy = false; throw e }
+    const fin = v => {
+      if (my !== tk) return
+      el.__vzSilent = false
+      if (s.caption) vzCaption(el, s.caption)
+      cb(v !== false)
+    }
+    if (r && typeof r.then === 'function') r.then(fin, () => fin(false)); else fin(r)
+  }
+  function pause(){
+    if (!playing) return
+    playing = false; paused = i < n; clear(); ui(); notifyStop()
+  }
+  function readText(){
+    const c = $('.vz-caption-text')
+    return (c ? c.innerHTML : '') + ' ' + (o.extraText ? o.extraText() : '')
+  }
+  function runNext(cb){
+    if (busy || i >= n || diverged) return
+    busy = true; ui()
+    apply(i, false, ok => {
+      busy = false
+      if (ok) i++
+      ui()
+      cb && cb(ok)
+    })
+  }
+  function afterManual(){ if (i >= n) notifyStop(); else if (o.onStop) o.onStop(i, false) }
+  function next(){ if (playing) pause(); runNext(afterManual) }
+  function back(){
+    pause(); clear(); tk++
+    const target = Math.max(0, i - 1)
+    busy = true; i = 0; diverged = false; el.__vzSilent = true
+    try { if (o.reset) o.reset() } finally { el.__vzSilent = false }
+    ui()
+    const go = () => {
+      if (i >= target) { busy = false; ui(); afterManual(); return }
+      apply(i, true, ok => { if (ok) i++; else { busy = false; ui(); return } go() })
+    }
+    go()
+  }
+  function loop(){
+    timer = null
+    if (!playing) return
+    if (!el.isConnected) { playing = false; return }
+    if (i >= n) { finish(); return }
+    runNext(ok => {
+      if (!playing) return
+      if (i >= n) { finish(); return }
+      vzNext(el, t('vz_playing')); vzPrimary(el, null)
+      timer = setTimeout(loop, ok ? vzDwellMs(readText()) : 600)
+    })
+  }
+  function finish(){ playing = false; paused = false; clear(); ui(); notifyStop() }
+  function play(){
+    if (reduced || playing || !n) return
+    if (i >= n || diverged) { restart(false); }
+    playing = true; paused = false
+    el.querySelectorAll('.vz-start-bubble').forEach(x => x.remove())
+    el.querySelectorAll('.vz-start').forEach(x => x.classList.remove('vz-start'))
+    ui(); loop()
+  }
+  function restart(thenPlay){
+    playing = false; paused = false; clear(); tk++; busy = false; i = 0; diverged = false
+    el.__vzSilent = true
+    try { if (o.reset) o.reset() } finally { el.__vzSilent = false }
+    ui(); afterManual()
+    if (thenPlay) play()
+  }
+  const ctl = {
+    start: play, play, pause, stop: pause, next, back, replay: () => restart(!reduced),
+    running: () => playing, index: () => i, busy: () => busy, diverged: () => diverged,
+    setIndex(k){ i = Math.max(0, Math.min(n, k)); ui() },
+    diverge(){ if (!diverged) { diverged = true; pause(); ui() } },
+    // The learner used the viz's own control for step key k: stay in sync if it is the expected one.
+    notify(k){ if (diverged) return; if (steps[i] && steps[i].key === k) { i++; ui() } else ctl.diverge() }
+  }
   el.__vzAuto = ctl
+  row.addEventListener('click', ev => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('[data-demo]') : null
+    if (!b) return
+    ev.stopPropagation()
+    const k = b.getAttribute('data-demo')
+    if (k === 'next') next()
+    else if (k === 'back') back()
+    else if (k === 'play') { if (playing) pause(); else play() }
+    else if (k === 'replay') restart(!reduced)
+  })
   const interrupt = ev => {
-    if (!on) return
-    if (ev.target && ev.target.closest && ev.target.closest('.vz-replay')) return
-    stop(false)
+    const tg = ev.target
+    if (tg && tg.closest && tg.closest('.vz-demo')) return
+    if (playing) pause()
+    if (ev.type !== 'click' || !tg || !tg.closest) return
+    if (tg.closest('[data-vz="reset"]')) { tk++; busy = false; i = 0; diverged = false; ui(); return }
+    if (o.where) { setTimeout(() => { if (!diverged) { i = Math.max(0, Math.min(n, o.where())); ui() } }, 0); return }
+    if (o.sync) return
+    const own = tg.closest('button, select, input')
+    if (own && !tg.closest('.kfv-bx') && !tg.closest('[data-term]')) ctl.diverge()
   }
   ;['pointerdown', 'click', 'keydown'].forEach(ev => el.addEventListener(ev, interrupt, true))
-  if (o.replay) {
-    const row = el.querySelector('.vz-controls')
-    if (row && !replayBtn()) {
-      const b = document.createElement('button')
-      b.className = 'viz-btn viz-btn-reset vz-replay'; b.setAttribute('data-vz', 'replay'); b.setAttribute('hidden', '')
-      b.textContent = t('vz_replay')
-      b.addEventListener('click', replay)
-      row.appendChild(b)
-    }
-  }
-  if (vzReducedMotion()) return ctl
   if (typeof IntersectionObserver === 'function') {
     const io = new IntersectionObserver(entries => {
-      entries.forEach(e => { visible = e.isIntersecting; if (visible && !started) start() })
+      entries.forEach(e => { visible = e.isIntersecting; if (!visible && playing) pause() })
       if (!el.isConnected) io.disconnect()
-    }, { threshold: 0.35 })
+    }, { threshold: 0.2 })
     io.observe(el)
-  } else { visible = true; start() }
+  }
+  ui()
   return ctl
 }
 
 vzI18n(
   { vz_try: 'Try:', vz_expect: 'Expect:', vz_see: 'What should I see?', vz_happening: "What's happening:", vz_next: 'Next:',
     vz_play: '▶ Play', vz_pause: '⏸ Pause', vz_step: 'Step ▸', vz_reset: '↺ Reset', vz_slow: 'Slow', vz_normal: 'Normal', vz_fast: 'Fast',
-    vz_speed: 'Speed', vz_start_here: '👆 Start here', vz_replay: '↺ Watch again', vz_demo: 'Watching the demo… click anywhere to take over.' },
+    vz_speed: 'Speed', vz_start_here: '👆 Start here', vz_replay: '↺ Watch again', vz_done: 'Done', vz_back: '◀ Back', vz_nextbtn: 'Next ▸', vz_play_demo: '▶ Play demo', vz_resume: '▶ Resume',
+    vz_playing: 'Playing the demo. Press ⏸ Pause or click anywhere to take over.' },
   { vz_try: 'Thử:', vz_expect: 'Kỳ vọng:', vz_see: 'Mình sẽ thấy gì?', vz_happening: 'Đang xảy ra:', vz_next: 'Tiếp theo:',
     vz_play: '▶ Chạy', vz_pause: '⏸ Tạm dừng', vz_step: 'Bước ▸', vz_reset: '↺ Đặt lại', vz_slow: 'Chậm', vz_normal: 'Thường', vz_fast: 'Nhanh',
-    vz_speed: 'Tốc độ', vz_start_here: '👆 Bắt đầu ở đây', vz_replay: '↺ Xem lại', vz_demo: 'Đang chạy demo… bấm vào bất kỳ đâu để tự điều khiển.' }
+    vz_speed: 'Tốc độ', vz_start_here: '👆 Bắt đầu ở đây', vz_replay: '↺ Xem lại', vz_done: 'Xong', vz_back: '◀ Lùi', vz_nextbtn: 'Tiếp ▸', vz_play_demo: '▶ Chạy demo', vz_resume: '▶ Chạy tiếp',
+    vz_playing: 'Đang chạy demo. Bấm ⏸ Tạm dừng hoặc bấm vào bất kỳ đâu để tự điều khiển.' }
 )
 
 // ── cache-stampede: hot-key expiry, penetration and avalanche simulation ──
@@ -2341,7 +2468,7 @@ VIZ['cache-stampede'] = function (el) {
   function playScene(n) {
     const g = ++gen; busy = true; draw()
     let i = 0
-    const go = () => { if (g !== gen || !el.isConnected) return; A.tick(); B.tick(); tickN++; i++; busy = i < n; draw(); if (i < n) setTimeout(go, 1000) }
+    const go = () => { if (g !== gen || !el.isConnected) return; A.tick(); B.tick(); tickN++; i++; busy = i < n; draw(); if (i < n) setTimeout(go, vzReadMs(captionText())) }
     setTimeout(go, 300)
   }
   function reset(full) { gen++; busy = false; pred = false; ban = ''; if (full) { scn = 'stampede'; fixOn = null } init(); draw() }
@@ -2405,7 +2532,7 @@ VIZ['cache-stampede'] = function (el) {
   init(); draw()
   const run = () => { if (tickN < HOT_TICKS) doTick() }
   el.__vzAuto = null
-  vzAutoplay(el, new Array(HOT_TICKS).fill(0).map(() => ({ run, ms: 1700 })), { reset(){ reset(true) }, onStop(){ draw() } })
+  vzAutoplay(el, new Array(HOT_TICKS).fill(0).map(() => ({ run: () => { if (busy) return false; run() } })), { reset(){ reset(true) }, onStop(){ draw() }, where: () => Math.min(tickN, HOT_TICKS) })
 }
 
 // ── Database simulations ─────────────────────────────────────
@@ -2807,7 +2934,7 @@ VIZ['isolation-timeline'] = function (el) {
     const tick = () => {
       if (g !== gen || !el.isConnected) return
       cur++; busy = cur < last(); render()
-      if (cur < last()) setTimeout(tick, 1100)
+      if (cur < last()) setTimeout(tick, vzReadMs(model.steps[cur].cap))
       else { busy = false; render() }
     }
     setTimeout(tick, 300)
@@ -2846,7 +2973,7 @@ VIZ['isolation-timeline'] = function (el) {
 
   rebuild()
   const run = () => { cur = Math.min(cur + 1, last()); render() }
-  auto = vzAutoplay(el, model.steps.map(() => ({ run, ms: 1500 })), { reset(){ scn = 'nonrep'; lvl = 'rc'; fix = 'none'; rebuild() }, onStop(){ render() } })
+  auto = vzAutoplay(el, model.steps.map(() => ({ run: () => { if (busy) return false; run() } })), { reset(){ scn = 'nonrep'; lvl = 'rc'; fix = 'none'; rebuild() }, onStop(){ render() }, where: () => cur + 1 })
 }
 
 // ── Guided diagram simulations ───────────────────────────────
@@ -2910,7 +3037,7 @@ function dgxLesson(el, cfg) {
   const tx = (key, vars) => t(cfg.k + '_' + key, vars)
   const term = (id, label) => `<span class="dgx-term" data-term="${id}" role="button" tabindex="0">${label}</span>`
   const breaks = cfg.breaks || []
-  let s, pos, busy, asking, done, score, result, run = 0, touched = false, prev = null, auto = null, bubbleId = null
+  let s, pos, busy, asking, done, score, result, run = 0, prev = null, auto = null, bubbleId = null
 
   el.innerHTML = vzShell(`${tx('title')}<span class="dgx-goal">${tx('goal')}</span>`, `${dgxCSS}
     <div class="dgx-pic"></div>
@@ -2999,7 +3126,7 @@ function dgxLesson(el, cfg) {
     }
 
     const nb = nextBreak()
-    if (auto && auto.running()) { vzNext(el, t('vz_demo')); vzPrimary(el, null) }
+    if (auto && auto.running()) { vzNext(el, t('vz_playing')); vzPrimary(el, null) }
     else if (busy) { vzNext(el, t('dgx_watch')); vzPrimary(el, null) }
     else if (asking >= 0) { vzNext(el, t('dgx_pick')); vzPrimary(el, null) }
     else if (!happy) { say(t('dgx_click', { b: tx(flow[pos].b) })); vzPrimary(el, step) }
@@ -3009,7 +3136,7 @@ function dgxLesson(el, cfg) {
 
   function reset() {
     run++
-    s = cfg.init(); pos = 0; busy = false; asking = -1; done = []; score = { n: 0, ok: 0 }; result = null; touched = false; prev = null
+    s = cfg.init(); pos = 0; busy = false; asking = -1; done = []; score = { n: 0, ok: 0 }; result = null; prev = null
     picture()
     vzCaption(el, tx('c0'))
     guide()
@@ -3038,7 +3165,7 @@ function dgxLesson(el, cfg) {
       f.set(s)
       picture(f.term)
       vzCaption(el, tx(f.cap))
-      if (n < b.frames.length) setTimeout(frame, cfg.frameMs || 1500)
+      if (n < b.frames.length) setTimeout(frame, vzReadMs(tx(f.cap)))
       else { busy = false; done[i] = true; result = { b, ok: j === b.a } }
       guide()
     }
@@ -3067,10 +3194,8 @@ function dgxLesson(el, cfg) {
   })
 
   reset()
-  // The demo only drives an untouched visual: a learner who already clicked keeps control.
-  ;['pointerdown', 'click', 'keydown'].forEach(ev => el.addEventListener(ev, () => { touched = true }, true))
-  auto = vzAutoplay(el, cfg.flow.map((f, i) => ({ run: () => { if (touched) { auto.stop(); return } if (pos === i) advance() } })),
-    { ms: cfg.ms || 1800, reset, onStop: () => guide() })
+  auto = vzAutoplay(el, cfg.flow.map((f, i) => ({ run: () => { if (busy) return false; if (pos === i) advance() } })),
+    { reset, onStop: () => guide(), where: () => pos })
 }
 
 // ── 1. Partition pruning ─────────────────────────────────────
@@ -3833,7 +3958,7 @@ const CSS = `<style>
 .vzk-st .vzk-k{font-weight:800}
 .vzk-st .bad{color:var(--red);font-weight:700}
 .vzk-res{font-weight:700;font-size:12px;margin-top:2px}
-.vzk-tok{position:absolute;left:6px;top:0;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--bg2);font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;transition:top .6s ease,opacity .3s;opacity:0;box-shadow:0 0 0 4px var(--accent-lt)}
+.vzk-tok{position:absolute;left:6px;top:0;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--bg2);font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;transition:top .8s ease,opacity .3s;opacity:0;box-shadow:0 0 0 4px var(--accent-lt)}
 .vzk-tok.fail{background:var(--red);box-shadow:0 0 0 4px var(--red-lt)}
 .vzk-gt{display:flex;flex-direction:column;gap:6px;align-items:stretch}
 .vzk-gb{flex:1;min-width:0}
@@ -3979,12 +4104,12 @@ VIZ['k8s-cluster'] = function(el){
       let have = owned(r)
       while (have.length < r.desired) {
         const p = mkPod(r.id, 'Starting'); have = owned(r)
-        after(900, () => { if (p.phase === 'Starting') { p.phase = 'Running'; draw(); settle() } })
+        after(1300, () => { if (p.phase === 'Starting') { p.phase = 'Running'; draw(); settle() } })
       }
       while (have.length > r.desired) { const v = have.pop(); v.phase = 'Terminating'; kill(v) }
     })
   }
-  function kill(p){ after(750, () => { S.pods = S.pods.filter(x => x !== p); draw(); settle() }) }
+  function kill(p){ after(1200, () => { S.pods = S.pods.filter(x => x !== p); draw(); settle() }) }
   const endpoints = () => S.pods.filter(p => p.label === 'web' && p.phase === 'Running')
   const quiet = () => !S.rolling && !S.pods.some(p => p.phase !== 'Running')
 
@@ -4031,7 +4156,7 @@ VIZ['k8s-cluster'] = function(el){
       const roll = () => {
         if (n >= 3) { S.rolling = false; draw(); settle(); return }
         nr.desired++; reconcile(); draw()
-        after(1000, () => { old.desired--; reconcile(); draw(); n++; after(750, roll) })
+        after(1500, () => { old.desired--; reconcile(); draw(); n++; after(1300, roll) })
       }
       after(500, roll)
     },
@@ -4136,9 +4261,9 @@ VIZ['k8s-cluster'] = function(el){
     if (tm) bubble(el, tm, termHTML('kc', tm.getAttribute('data-term'))); else hideBubble(el)
   })
   fresh(); draw()
-  const steps = [0, 1, 2, 3, 4].map(i => ({ run(){ act.next(); draw() }, ms: 2000 }))
-  steps.push({ run(){ act.send(); draw() }, ms: 1500 })
-  auto = vzAutoplay(el, steps, { reset(){ fresh(); draw() }, onStop(){ guide() } })
+  const steps = [0, 1, 2, 3, 4].map(i => ({ run(){ if (S.busy) return false; act.next(); draw() } }))
+  steps.push({ run(){ if (S.busy) return false; act.send(); draw() } })
+  auto = vzAutoplay(el, steps, { reset(){ fresh(); draw() }, onStop(){ guide() }, where: () => S.sent ? 6 : S.step })
 }
 
 // =====================================================================
@@ -4304,7 +4429,7 @@ VIZ['k8s-request'] = function(el){
     if (tm) bubble(el, tm, termHTML('kr', tm.getAttribute('data-term'))); else hideBubble(el)
   })
   fresh(); draw()
-  auto = vzAutoplay(el, [0, 1, 2, 3].map(i => ({ run(){ go(i); draw() }, ms: 1900 })), { reset(){ fresh(); draw() }, onStop(){ guide() } })
+  auto = vzAutoplay(el, [0, 1, 2, 3].map(i => ({ run(){ if (S.busy) return false; go(i); draw() } })), { reset(){ fresh(); draw() }, onStop(){ guide() }, where: () => S.hop + 1 })
 }
 
 // =====================================================================
@@ -4369,9 +4494,9 @@ VIZ['k8s-gitops'] = function(el){
       if (bad) S.live.pods.push({ img: h, st: 'ImagePullBackOff' })   // surge Pod: old ones stay until it is Ready
       else S.live.pods[i] = { img: h, st: 'Running' }
       i++
-      draw(); after(400, stepf)
+      draw(); after(1300, stepf)
     }
-    after(350, stepf)
+    after(1000, stepf)
   }
   const act = {
     commit(){ addCommit('v2', 'image v2'); S.sub = 1; S.cap = t('kg_c1'); S.arrow = 'ga1'; S.flash = '[data-k="git"]'; S.intro = 'OutOfSync' },
@@ -4455,7 +4580,8 @@ VIZ['k8s-gitops'] = function(el){
   })
   fresh(); draw()
   const seq = ['commit', 'sync', 'drift', 'heal', 'revert', 'sync']
-  auto = vzAutoplay(el, seq.map(a => ({ run(){ if (!S.busy) { act[a](); draw() } }, ms: 1950 })), { reset(){ fresh(); draw() }, onStop(){ guide() } })
+  const idle = () => new Promise(res => { const f = () => (!S.busy || !el.isConnected) ? res() : setTimeout(f, 200); f() })
+  auto = vzAutoplay(el, seq.map(a => ({ run(){ if (S.busy) return false; act[a](); draw(); return idle().then(draw) } })), { reset(){ fresh(); draw() }, onStop(){ guide() } })
 }
 
 })()
@@ -4677,7 +4803,7 @@ function lane(x, y, o){
       s += `<g class="kfv-cell k-${c.k}${c.cls ? ' ' + c.cls : ''}${c.pop ? ' kfv-pop' : ''}"><rect x="${X}" y="${y}" width="${CW}" height="${CH}" rx="6"/>${tx(X + CW / 2, y + CH / 2 + 4, c.txt, '', 'middle')}</g>`
       c.pop = false
     } else s += `<rect class="kfv-slot" x="${X + 1}" y="${y + 1}" width="${CW - 2}" height="${CH - 2}" rx="6"/>`
-    if (o.ofs !== false) s += tx(X + CW / 2, y + CH + 12, i, 'kfv-ofs', 'middle')
+    if (o.ofs !== false && (o.ofsN == null || i < o.ofsN)) s += tx(X + CW / 2, y + CH + 12, i, 'kfv-ofs', 'middle')
   }
   for (const m of (o.marks || [])) {
     const X = cx0(x, lw) + m.at * PITCH - 3
@@ -4701,7 +4827,8 @@ function kfUI(el, o){
   const stage = q('.vz-stage')
   if (stage && stage.insertAdjacentHTML) stage.insertAdjacentHTML('afterend',
     `<div class="kfv-ban" hidden aria-live="polite"></div><div class="kfv-pred" hidden></div><div class="vz-controls"><span class="kfv-acts"></span><button class="viz-btn viz-btn-reset" data-vz="reset">${t('vz_reset')}</button></div>`)
-  const fast = vzReducedMotion()
+  const reduced = vzReducedMotion()
+  const quick = () => reduced || !!el.__vzSilent
   const U = {
     uid, el, q, gen: 0, busy: false, score: [0, 0], _next: '', ph: null, PH: {},
     draw(inner){ const m = q('.kfv-main'); if (m) m.innerHTML = `<svg class="kfv-svg" viewBox="0 0 ${o.w} ${o.h}" role="img" aria-label="${vzEsc(o.title)}">${defs(uid)}${inner}</svg>` },
@@ -4759,15 +4886,15 @@ function kfUI(el, o){
       b.classList.toggle('below', below)
       b.style.setProperty('--ax', Math.max(12, Math.min(bw - 12, mid - x)) + 'px')
     },
-    wait(ms){ const g = U.gen; return new Promise(res => setTimeout(() => { if (g === U.gen) res() }, fast ? 20 : ms)) },
+    wait(ms){ const g = U.gen; return new Promise(res => setTimeout(() => { if (g === U.gen) res() }, quick() ? 20 : ms)) },
     // A message token travels along pts (SVG user units) in the overlay; redraws never interrupt it.
     fly(pts, k, txt, ms){
       const g = U.gen
-      ms = ms || 600
+      ms = Math.max(ms || 700, 700)
       return new Promise(res => {
         const done = () => { if (g === U.gen) res() }
         const svg = q('.kfv-over')
-        if (fast || !svg || !svg.appendChild || !document.createElementNS) { setTimeout(done, 20); return }
+        if (quick() || !svg || !svg.appendChild || !document.createElementNS) { setTimeout(done, 20); return }
         const tok = document.createElementNS(NS, 'g')
         tok.setAttribute('class', 'kfv-tok k-' + k)
         tok.innerHTML = `<circle r="13"/><text y="4" text-anchor="middle">${txt}</text>`
@@ -4808,13 +4935,15 @@ function kfUI(el, o){
       })
     },
     verdict(kind, html){ U.banner(kind, html, U._you); U._you = '' },
-    fire(k){
-      if (U.busy || !o.on) return
+    // Returns a Promise (resolved when the action is finished) or false when refused.
+    fire(k, fromDemo){
+      if (U.busy || !o.on) return false
+      if (!fromDemo && U.ctl) U.ctl.notify(k)
       U.busy = true
       U.hideBub(); U.banner('')
       const a = q('.kfv-acts'); if (a) a.classList.add('busy')
       const g = U.gen
-      Promise.resolve().then(() => o.on(k)).catch(e => { console.error(e) }).then(() => {
+      return Promise.resolve().then(() => o.on(k)).catch(e => { console.error(e) }).then(() => {
         if (g !== U.gen) return
         U.busy = false
         const a2 = q('.kfv-acts'); if (a2) a2.classList.remove('busy')
@@ -4829,10 +4958,11 @@ function kfUI(el, o){
       U.score = [0, 0]; U.showScore()
       if (o.reset) o.reset()
     },
-    // Autoplay the happy path: list of [actionKey, ms].
+    // Guided demo of the happy path: list of action keys (manual Back/Next, opt-in Play; see vzAutoplay).
     auto(list){
-      vzAutoplay(el, list.map(([k, ms]) => ({ run: () => U.fire(k), ms })), {
-        reset: () => U.reset(),
+      U.ctl = vzAutoplay(el, list.map(k => ({ key: k, run: () => U.fire(k, true) })), {
+        sync: true, reset: () => U.reset(),
+        extraText: () => { const b = q('.kfv-bub'); return b && !b.hasAttribute('hidden') ? b.textContent : '' },
         onStop: () => { vzNext(el, U._next) },
       })
     },
@@ -4903,7 +5033,8 @@ kfI18n('kf1_', {
   goal: ['See why a log survives an outage that kills a direct call.', 'Xem vì sao log sống sót sự cố làm chết lời gọi trực tiếp.'],
   s0: ['Call directly', 'Gọi trực tiếp'], s1: ['Billing goes down', 'Billing chết'], s2: ['Add a log', 'Thêm log'], s3: ['Billing returns', 'Billing quay lại'], s4: ['Replay from 0', 'Replay từ 0'],
   b_send: ['Send payment', 'Gửi payment'], b_kill: ['Billing goes down', 'Cho billing chết'], b_log: ['Put a log between', 'Đặt log ở giữa'],
-  b_fill: ['Send 3 payments', 'Gửi 3 payment'], b_up: ['Bring billing back', 'Bật lại billing'], b_read: ['Billing reads', 'Billing đọc'],
+  b_m1: ['Send one payment', 'Gửi một payment'], b_off: ['Number it', 'Đánh số nó'], b_m23: ['Send 2 more', 'Gửi thêm 2'],
+  b_up: ['Bring billing back', 'Bật lại billing'], b_bm: ['Give billing a bookmark', 'Cho billing một bookmark'], b_read: ['Billing reads', 'Billing đọc'],
   b_brk: ['💥 Break it: fee bug, replay', '💥 Phá: lỗi phí, cần replay'],
   pay: ['Payments', 'Payments'], producer: ['producer', 'producer'], billing: ['Billing', 'Billing'],
   down: ['✕ DOWN', '✕ CHẾT'], ndone: ['✓ {n} done', '✓ xong {n}'], nfail: ['✕ {n} failed', '✕ lỗi {n}'],
@@ -4913,8 +5044,11 @@ kfI18n('kf1_', {
   c_kill: ['Billing crashed at 2am. Payments still has customers to charge.', 'Billing chết lúc 2 giờ sáng. Payments vẫn còn khách cần trừ tiền.'],
   c_fail: ['Billing is down, so the call <b>fails</b>. The payment must retry, or it is lost.', 'Billing chết nên lời gọi <b>thất bại</b>. Payment phải retry, không thì mất.'],
   c_log: ['A <b>log</b> now sits between them. Payments appends; nobody waits for billing.', 'Giờ có <b>log</b> ở giữa. Payments ghi nối vào; không ai chờ billing.'],
-  c_fill: ['Each message got an <b>offset</b>, its line number. Billing is down, yet nothing is lost.', 'Mỗi message có một <b>offset</b>, là số dòng. Billing chết mà không mất gì.'],
-  c_up: ['Billing is back. Its <b>bookmark</b> (committed offset) says: next read is offset 0.', 'Billing quay lại. <b>Bookmark</b> (committed offset) nói: đọc tiếp offset 0.'],
+  c_m1: ['A payment arrives and is <b>appended to the end</b> of the log. Billing is still down, so it just waits there.', 'Một payment đến và được <b>ghi nối vào cuối</b> log. Billing vẫn chết nên nó chỉ nằm chờ ở đó.'],
+  c_off: ['Each message in the log gets a position number, its <b>offset</b>. The first one is offset 0.', 'Mỗi message trong log có một số vị trí, gọi là <b>offset</b>. Message đầu tiên là offset 0.'],
+  c_m23: ['Two more arrive and take the next numbers: 1 and 2. An offset <b>never changes</b> and is never reused.', 'Hai message nữa đến và lấy số kế tiếp: 1 và 2. Offset <b>không bao giờ đổi</b> và không dùng lại.'],
+  c_up: ['Billing is back. Nothing was lost: all 3 payments are still in the log.', 'Billing quay lại. Không mất gì: cả 3 payment vẫn nằm trong log.'],
+  c_bm: ['Billing keeps a <b>bookmark</b>: the offset it will read next. It starts at 0.', 'Billing giữ một <b>bookmark</b>: offset sẽ đọc tiếp. Ban đầu là 0.'],
   c_read: ['Billing caught up. Messages <b>stay in the log</b>; only the bookmark moved.', 'Billing đã đọc kịp. Message <b>vẫn nằm trong log</b>; chỉ bookmark di chuyển.'],
   q: ['A fee bug: billing must re-read all 3 payments.', 'Lỗi tính phí: billing phải đọc lại cả 3 payment.'],
   o0: ['Replay works: the log kept them', 'Replay được: log vẫn giữ'], o1: ['They are gone: read means deleted', 'Mất rồi: đọc là xóa'],
@@ -4933,8 +5067,11 @@ VIZ['kafka-log'] = function(el){
     down: { s: 1, a: [['kill', t('kf1_b_kill'), 'p']] },
     down2: { s: 1, a: [['send2', t('kf1_b_send'), 'p']] },
     addlog: { s: 2, a: [['log', t('kf1_b_log'), 'p']] },
-    fill: { s: 2, a: [['fill', t('kf1_b_fill'), 'p']] },
+    m1: { s: 2, a: [['m1', t('kf1_b_m1'), 'p']] },
+    off: { s: 2, a: [['off', t('kf1_b_off'), 'p']] },
+    m23: { s: 2, a: [['m23', t('kf1_b_m23'), 'p']] },
     up: { s: 3, a: [['up', t('kf1_b_up'), 'p']] },
+    bm: { s: 3, a: [['bm', t('kf1_b_bm'), 'p']] },
     read: { s: 3, a: [['read', t('kf1_b_read'), 'p']] },
     brk: { s: 4, a: [['brk', t('kf1_b_brk'), 'px']] },
     done: { s: 5, a: [] },
@@ -4953,7 +5090,7 @@ VIZ['kafka-log'] = function(el){
       s += `<g class="${S.logPop ? 'kfv-pop' : ''}">` + topic(150, 40, 350, 106, t('kf1_logl'), 'log')
       const cells = S.cells.map((c, i) => c ? { k: 'N', txt: AMT[i], pop: c.pop } : null)
       S.cells.forEach(c => { if (c) c.pop = false })
-      s += lane(LX, LY, { n: 8, cells, label: '', lw: 34, t: 'offset', marks: S.up && S.bmShow ? [{ at: S.bm, g: 'c', txt: t('kf1_bm'), glow: S.bmGlow }] : [] }) + '</g>'
+      s += lane(LX, LY, { n: 8, cells, label: '', lw: 34, t: 'offset', ofsN: S.ofs ? S.n : 0, marks: S.up && S.bmShow ? [{ at: S.bm, g: 'c', txt: t('kf1_bm'), glow: S.bmGlow }] : [] }) + '</g>'
       S.logPop = false; S.bmGlow = false
     }
     s += cons(588, 100, 32, t('kf1_billing'), { cls: S.up ? '' : 'down', sub: S.up ? (S.done ? t('kf1_ndone', { n: S.done }) : '') : t('kf1_down'), subCls: S.up ? 'good' : 'bad', id: 'bill' })
@@ -4965,7 +5102,7 @@ VIZ['kafka-log'] = function(el){
     }
   }
   function init(){
-    S = { log: false, up: true, cells: Array(8).fill(null), n: 0, bm: 0, bmShow: false, done: 0, fail: 0, cmp: false, replayed: false }
+    S = { log: false, ofs: false, up: true, cells: Array(8).fill(null), n: 0, bm: 0, bmShow: false, done: 0, fail: 0, cmp: false, replayed: false }
     draw(); U.go('call'); U.cap(t('kf1_c_start'))
   }
   const P = [112, 100], B = [556, 100]
@@ -4975,6 +5112,7 @@ VIZ['kafka-log'] = function(el){
     for (let i = S.bm; i < S.n; i++) {
       await U.fly(fromCell(i), 'N', AMT[i], 520)
       S.bm = i + 1; S.done = Math.max(S.done, i + 1); S.bmGlow = true; draw()
+      await U.wait(700)
     }
   }
   async function act(k){
@@ -4988,16 +5126,25 @@ VIZ['kafka-log'] = function(el){
       await U.fly([[540, 100], [540, 100]], 'X', '✕', 350)
       S.fail++; S.done = 0; draw(); U.cap(t('kf1_c_fail')); U.go('addlog')
     } else if (k === 'log') {
-      S.log = true; S.logPop = true; draw(); U.cap(t('kf1_c_log')); U.go('fill')
+      S.log = true; S.logPop = true; draw(); U.cap(t('kf1_c_log')); U.go('m1')
       U.bubble('log')
-    } else if (k === 'fill') {
-      for (let i = 0; i < 3; i++) {
-        await U.fly(toCell(i), 'N', AMT[i], 500)
+    } else if (k === 'm1') {
+      await U.fly(toCell(0), 'N', AMT[0], 900)
+      S.cells[0] = { pop: true }; S.n = 1; draw(); U.cap(t('kf1_c_m1')); U.go('off')
+    } else if (k === 'off') {
+      S.ofs = true; draw(); U.glow('.kfv-ofs'); U.cap(t('kf1_c_off')); U.go('m23')
+      U.bubble('offset', el.querySelector('.kfv-main .kfv-ofs'))
+    } else if (k === 'm23') {
+      for (let i = 1; i < 3; i++) {
+        await U.fly(toCell(i), 'N', AMT[i], 800)
         S.cells[i] = { pop: true }; S.n = i + 1; draw()
+        await U.wait(600)
       }
-      U.cap(t('kf1_c_fill')); U.go('up'); U.bubble('offset')
+      U.glow('.kfv-ofs'); U.cap(t('kf1_c_m23')); U.go('up')
     } else if (k === 'up') {
-      S.up = true; S.bmShow = true; S.bmGlow = true; draw(); U.glow('[data-id="bill"]'); U.cap(t('kf1_c_up')); U.go('read')
+      S.up = true; draw(); U.glow('[data-id="bill"]'); U.cap(t('kf1_c_up')); U.go('bm')
+    } else if (k === 'bm') {
+      S.bmShow = true; S.bmGlow = true; draw(); U.cap(t('kf1_c_bm')); U.go('read')
       U.bubble('bookmark')
     } else if (k === 'read') {
       S.cmp = true; draw()
@@ -5013,7 +5160,7 @@ VIZ['kafka-log'] = function(el){
     }
   }
   init()
-  U.auto([['send', 1500], ['kill', 1300], ['send2', 1700], ['log', 1500], ['fill', 2300], ['up', 1500], ['read', 2300]])
+  U.auto(['send', 'kill', 'send2', 'log', 'm1', 'off', 'm23', 'up', 'bm', 'read'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -5028,6 +5175,8 @@ kfI18n('kf2_', {
   app: ['Orders', 'Orders'], producer: ['producer', 'producer'], topic: ['TOPIC · orders', 'TOPIC · orders'],
   order: ['READ ORDER', 'THỨ TỰ ĐỌC'], waiting: ['⏳ {n} waiting for 1 reader', '⏳ {n} message chờ 1 người đọc'], idle: ['idle', 'rảnh'],
   c_start: ['One topic with one lane, read by one consumer.', 'Một topic chỉ có một làn, một consumer đọc.'],
+  c_queue: ['6 messages arrive and line up in the one lane. One reader (C1) will take them one at a time.', '6 message đến và xếp hàng trong một làn. Một người đọc (C1) sẽ lấy từng cái một.'],
+  b_slow: ['Reader C1 reads', 'Reader C1 đọc'],
   c_burst: ['One lane, one reader: the rest wait in line. That lane is the <b>bottleneck</b>.', 'Một làn, một người đọc: số còn lại xếp hàng chờ. Làn đó là <b>nút thắt</b>.'],
   c_split: ['The topic now has 3 <b>partitions</b>: 3 lanes, each with its own reader.', 'Topic giờ có 3 <b>partition</b>: 3 làn, mỗi làn một người đọc.'],
   c_send: ['Messages spread across the lanes. 3 readers can now work <b>in parallel</b>.', 'Message rải đều ra các làn. 3 người đọc giờ làm <b>song song</b>.'],
@@ -5043,6 +5192,7 @@ VIZ['kafka-partitions'] = function(el){
     steps: ['kf2_s0', 'kf2_s1', 'kf2_s2', 'kf2_s3', 'kf2_s4'], on: act, reset: init })
   U.PH = {
     burst: { s: 0, a: [['burst', t('kf2_b_send'), 'p']] },
+    slow: { s: 0, a: [['slow', t('kf2_b_slow'), 'p']] },
     split: { s: 1, a: [['split', t('kf2_b_split'), 'p']] },
     send3: { s: 2, a: [['send3', t('kf2_b_send'), 'p']] },
     read3: { s: 3, a: [['read3', t('kf2_b_read'), 'p']] },
@@ -5086,7 +5236,9 @@ VIZ['kafka-partitions'] = function(el){
         await U.wait(160)
       }
       await Promise.all(fl)
-      await U.fly(toCons(0, 0), 'N', 'm1', 500)
+      U.cap(t('kf2_c_queue')); U.go('slow')
+    } else if (k === 'slow') {
+      await U.fly(toCons(0, 0), 'N', 'm1', 800)
       S.lanes[0][0].cls = 'read'; S.out.push({ txt: 'm1', p: 0, pop: true }); S.waiting = 5; draw()
       U.cap(t('kf2_c_burst')); U.go('split')
     } else if (k === 'split') {
@@ -5119,7 +5271,7 @@ VIZ['kafka-partitions'] = function(el){
     }
   }
   init()
-  U.auto([['burst', 2600], ['split', 1500], ['send3', 2400], ['read3', 2600]])
+  U.auto(['burst', 'slow', 'split', 'send3', 'read3'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -5135,7 +5287,9 @@ kfI18n('kf3_', {
   part: ['partitioner', 'partitioner'], formula: ['hash(key) % 3', 'hash(key) % 3'], nokey: ['no key → P{p}', 'không key → P{p}'],
   acct: ['account {k}', 'account {k}'], reads: ['Account {k} is read as:', 'Account {k} được đọc theo thứ tự:'],
   c_start: ['Each event carries a key: the account id. Colour = account.', 'Mỗi event mang một key: account id. Màu = account.'],
-  c_one: ['The <b>key</b> (account A) is hashed: hash(A) % 3 = 1, so A1 lands in P1.', '<b>Key</b> (account A) được hash: hash(A) % 3 = 1, nên A1 vào P1.'],
+  c_one: ['The <b>key</b> (account A) is hashed: hash(A) % 3 = 1. So A1 must go to lane P1.', '<b>Key</b> (account A) được hash: hash(A) % 3 = 1. Nên A1 phải vào làn P1.'],
+  c_route: ['A1 is appended to lane P1, the lane its key chose.', 'A1 được ghi nối vào làn P1, làn mà key đã chọn.'],
+  b_route: ['Send it to its lane', 'Gửi nó vào làn của nó'],
   c_more: ['Same key → same partition, every time. All of A’s events queue in P1, in order.', 'Cùng key → cùng partition, lần nào cũng vậy. Mọi event của A xếp trong P1, đúng thứ tự.'],
   c_read: ['One reader per lane reads A1, A2, A3 in sending order: <b>per-key order</b> holds.', 'Mỗi làn một người đọc, đọc A1, A2, A3 đúng thứ tự gửi: <b>thứ tự theo key</b> được giữ.'],
   q: ['Same 3 events for account A, now with no key.', 'Vẫn 3 event của account A, giờ không có key.'],
@@ -5150,6 +5304,7 @@ VIZ['kafka-keys'] = function(el){
     steps: ['kf3_s0', 'kf3_s1', 'kf3_s2', 'kf3_s3'], on: act, reset: init })
   U.PH = {
     one: { s: 0, a: [['one', t('kf3_b_one'), 'p']] },
+    route: { s: 0, a: [['route', t('kf3_b_route'), 'p']] },
     more: { s: 1, a: [['more', t('kf3_b_more'), 'p']] },
     read: { s: 2, a: [['read', t('kf3_b_read'), 'p']] },
     brk: { s: 3, a: [['brk', t('kf3_b_brk'), 'px']] },
@@ -5204,8 +5359,13 @@ VIZ['kafka-keys'] = function(el){
   }
   async function act(k){
     if (k === 'one') {
-      await send('A', 'A1', 1, true)
-      U.cap(t('kf3_c_one')); U.go('more'); U.bubble('key', el.querySelector('.kfv-main .kfv-lane .kfv-cell'))
+      await U.fly([P, PR], 'A', 'A1', 800)
+      S.pr = 'hash(A) % 3 = 1 → P1'; S.prGlow = true; draw()
+      U.cap(t('kf3_c_one')); U.go('route'); U.bubble('key', el.querySelector('.kfv-main .kfv-cell'))
+    } else if (k === 'route') {
+      await U.fly([PR, [254, 125], [280, cy(1)], cellC(LX, LYS[1], 0)], 'A', 'A1', 900)
+      S.lanes[1][0] = { k: 'A', txt: 'A1', pop: true }; draw()
+      U.cap(t('kf3_c_route')); U.go('more')
     } else if (k === 'more') {
       for (const [key, txt] of [['B', 'B1'], ['C', 'C1'], ['A', 'A2'], ['B', 'B2'], ['A', 'A3']]) await send(key, txt, LANE[key], false)
       U.cap(t('kf3_c_more')); U.go('read')
@@ -5223,7 +5383,7 @@ VIZ['kafka-keys'] = function(el){
     }
   }
   init()
-  U.auto([['one', 2300], ['more', 4600], ['read', 2600]])
+  U.auto(['one', 'route', 'more', 'read'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -5248,6 +5408,8 @@ kfI18n('kf4_', {
   c_readB: ['Analytics got the <b>same</b> 6 messages. Groups read independently; nothing is deleted.', 'Analytics nhận <b>đúng</b> 6 message đó. Các group đọc độc lập; không gì bị xóa.'],
   c_scale: ['<b>Rebalance</b>: lanes are dealt out again. In a group, each lane has exactly one consumer.', '<b>Rebalance</b>: chia lại làn. Trong một group, mỗi làn đúng một consumer.'],
   c_scale2: ['3 consumers, 3 lanes: one each. Analytics is untouched: still one consumer.', '3 consumer, 3 làn: mỗi người một làn. Analytics không bị ảnh hưởng: vẫn một consumer.'],
+  c_more: ['6 more messages arrive. Neither group has read them yet.', '6 message nữa đến. Chưa group nào đọc chúng.'],
+  b_more: ['Send 6 more', 'Gửi thêm 6'],
   c_lag: ['<b>Lag</b> = end − committed. Billing caught up; analytics is 6 behind.', '<b>Lag</b> = end − committed. Billing đã kịp; analytics chậm 6 message.'],
   q: ['Consumer A2 owns P1. Kill it: what happens to P1?', 'Consumer A2 giữ P1. Giết nó: P1 ra sao?'],
   o0: ['Its messages are lost', 'Message của nó bị mất'], o1: ['A survivor takes P1 over', 'Người còn lại nhận P1'], o2: ['P1 stops for good', 'P1 dừng luôn'],
@@ -5269,7 +5431,8 @@ VIZ['kafka-groups'] = function(el){
     readB: { s: 2, a: [['readB', t('kf4_b_readB'), 'p']] },
     scale: { s: 3, a: [['scale', t('kf4_b_scale'), 'p']] },
     scale2: { s: 3, a: [['scale2', t('kf4_b_scale2'), 'p']] },
-    lag: { s: 4, a: [['lag', t('kf4_b_lag'), 'p']] },
+    more: { s: 4, a: [['more', t('kf4_b_lag'), 'p']] },
+    lag: { s: 4, a: [['lag', t('kf4_b_readA'), 'p']] },
     brk: { s: 5, a: [['brk', t('kf4_b_brk'), 'px']] },
     free: { s: 5, a: () => [['add', t('kf4_b_add'), alive('A').length >= 5 ? 'd' : 'p'], ['rm', t('kf4_b_rm'), alive('A').length <= 1 ? 'd' : '']], n: () => t('kf4_n_free') },
   }
@@ -5379,10 +5542,12 @@ VIZ['kafka-groups'] = function(el){
       U.cap(t('kf4_c_scale')); U.go('scale2'); U.bubble('rebalance', el.querySelector('.kfv-main [data-id="gA"]'))
     } else if (k === 'scale2') {
       await rebalance('A', addA)
-      U.cap(t('kf4_c_scale2')); U.go('lag')
-    } else if (k === 'lag') {
+      U.cap(t('kf4_c_scale2')); U.go('more')
+    } else if (k === 'more') {
       await sendBatch([['A', 'A3'], ['B', 'B3'], ['C', 'C3'], ['A', 'A4'], ['B', 'B4'], ['C', 'C4']])
-      await readGroup('A', 380)
+      U.cap(t('kf4_c_more')); U.go('lag')
+    } else if (k === 'lag') {
+      await readGroup('A', 700)
       S.lagShown = true; draw()
       U.cap(t('kf4_c_lag')); U.go('brk'); U.bubble('lag', el.querySelector('.kfv-main .kfv-mark.g-b'))
     } else if (k === 'brk') {
@@ -5405,7 +5570,7 @@ VIZ['kafka-groups'] = function(el){
     }
   }
   init()
-  U.auto([['send', 1900], ['readA', 1900], ['addB', 1300], ['readB', 1900], ['scale', 1500], ['scale2', 1500], ['lag', 2600]])
+  U.auto(['send', 'readA', 'addB', 'readB', 'scale', 'scale2', 'more', 'lag'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -5421,7 +5586,9 @@ kfI18n('kf5_', {
   app: ['App', 'App'], producer: ['producer', 'producer'], writes: ['writes', 'ghi'], repl: ['replication', 'replication'],
   c_start: ['3 brokers (servers). Each holds the leader of one partition.', '3 broker (server). Mỗi broker giữ leader của một partition.'],
   c_copies: ['Each partition now has 3 copies: a <b>leader</b> (solid) and 2 <b>followers</b> (faded) on other brokers.', 'Mỗi partition giờ có 3 bản: một <b>leader</b> (đậm) và 2 <b>follower</b> (mờ) trên broker khác.'],
-  c_w0: ['Producers write only to the <b>leader</b>. Followers copy it, so 3 machines hold the message.', 'Producer chỉ ghi vào <b>leader</b>. Follower chép theo, nên 3 máy giữ message.'],
+  c_w0a: ['Producers write only to the <b>leader</b>. So far just one machine holds this message.', 'Producer chỉ ghi vào <b>leader</b>. Hiện mới một máy giữ message này.'],
+  c_w0: ['The followers copy it from the leader, so 3 machines now hold the message.', 'Follower chép từ leader, nên giờ 3 máy giữ message.'],
+  b_rep: ['Followers copy it', 'Follower chép theo'],
   c_w12: ['Each broker leads one partition, so writes are <b>spread</b> over all three machines.', 'Mỗi broker làm leader một partition, nên lệnh ghi được <b>chia đều</b> cho cả ba máy.'],
   q: ['Broker 1 held P0’s leader. Kill it: what happens to P0?', 'Broker 1 giữ leader của P0. Giết nó: P0 ra sao?'],
   o0: ['P0 is offline until Broker 1 returns', 'P0 ngừng cho tới khi Broker 1 quay lại'], o1: ['A follower becomes P0’s leader', 'Một follower lên làm leader của P0'],
@@ -5436,6 +5603,7 @@ VIZ['kafka-brokers'] = function(el){
   U.PH = {
     copies: { s: 0, a: [['copies', t('kf5_b_copies'), 'p']] },
     w0: { s: 1, a: [['w0', t('kf5_b_w0'), 'p']] },
+    rep0: { s: 1, a: [['rep0', t('kf5_b_rep'), 'p']] },
     w12: { s: 2, a: [['w12', t('kf5_b_w12'), 'p']] },
     brk: { s: 3, a: [['brk', t('kf5_b_brk'), 'px']] },
     up: { s: 4, a: [['up', t('kf5_b_up'), 'p']] },
@@ -5470,21 +5638,28 @@ VIZ['kafka-brokers'] = function(el){
     S = { lead: [0, 1, 2], copies: false, dead: -1, cnt: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], pop: {} }
     draw(); U.go('copies'); U.cap(t('kf5_c_start'))
   }
-  async function write(p){
+  async function writeLeader(p){
     const L = S.lead[p], [lx, ly] = pillC(L, p)
-    await U.fly([[62, 125], [66, 56], [108, 26], [lx, 26], [lx, ly]], 'N', 'P' + p, 800)
+    await U.fly([[62, 125], [66, 56], [108, 26], [lx, 26], [lx, ly]], 'N', 'P' + p, 900)
     S.cnt[L][p]++; S.glow = L + '' + p; draw()
-    const fs = [0, 1, 2].filter(b => b !== L && b !== S.dead)
-    await Promise.all(fs.map(b => { const [fx, fy] = pillC(b, p); return U.fly([[lx, ly], [lx, 284], [fx, 284], [fx, fy]], 'N', 'P' + p, 700).then(() => { S.cnt[b][p]++; draw() }) }))
   }
+  async function replicate(p){
+    const L = S.lead[p], [lx, ly] = pillC(L, p)
+    const fs = [0, 1, 2].filter(b => b !== L && b !== S.dead)
+    await Promise.all(fs.map(b => { const [fx, fy] = pillC(b, p); return U.fly([[lx, ly], [lx, 284], [fx, 284], [fx, fy]], 'N', 'P' + p, 800).then(() => { S.cnt[b][p]++; draw() }) }))
+  }
+  async function write(p){ await writeLeader(p); await replicate(p) }
   async function act(k){
     if (k === 'copies') {
       S.copies = true
       for (let b = 0; b < 3; b++) for (let p = 0; p < 3; p++) if (S.lead[p] !== b) S.pop[b + '' + p] = true
       draw(); U.cap(t('kf5_c_copies')); U.go('w0'); U.bubble('follower', el.querySelector('.kfv-main .kfv-pill.fol'))
     } else if (k === 'w0') {
-      await write(0)
-      U.cap(t('kf5_c_w0')); U.go('w12'); U.bubble('leader', el.querySelector('.kfv-main .kfv-pill.lead'))
+      await writeLeader(0)
+      U.cap(t('kf5_c_w0a')); U.go('rep0'); U.bubble('leader', el.querySelector('.kfv-main .kfv-pill.lead'))
+    } else if (k === 'rep0') {
+      await replicate(0)
+      U.cap(t('kf5_c_w0')); U.go('w12')
     } else if (k === 'w12') {
       await Promise.all([write(1), U.wait(250).then(() => write(2))])
       U.cap(t('kf5_c_w12')); U.go('brk')
@@ -5505,7 +5680,7 @@ VIZ['kafka-brokers'] = function(el){
     }
   }
   init()
-  U.auto([['copies', 1700], ['w0', 2100], ['w12', 2400]])
+  U.auto(['copies', 'w0', 'rep0', 'w12'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -5522,7 +5697,10 @@ kfI18n('kf6_', {
   reads: ['reads 0–{n}', 'đọc 0–{n}'], readsnone: ['nothing yet', 'chưa đọc'], ack: ['✓ ack', '✓ ack'], acklost: ['✓ acked… but gone', '✓ đã ack… nhưng mất'],
   c_start: ['One partition stored 3 times: a leader and 2 followers on other brokers.', 'Một partition lưu 3 lần: một leader và 2 follower trên broker khác.'],
   c_send: ['The leader wrote offset 0. Followers don’t have it yet, so it is <b>not committed</b>.', 'Leader đã ghi offset 0. Follower chưa có, nên nó <b>chưa commit</b>.'],
+  c_copy1: ['The followers copy offset 0 from the leader. Now all 3 copies have it.', 'Các follower chép offset 0 từ leader. Giờ cả 3 bản đều có.'],
+  b_hw: ['Move the line, send the ack', 'Dịch vạch, gửi ack'], b_readl: ['Reader reads', 'Reader đọc'],
   c_copy: ['Every <b>in-sync replica</b> has it, so the <b>high watermark</b> moved. Only now the producer gets its ack.', 'Mọi <b>in-sync replica</b> đã có, nên <b>high watermark</b> dịch lên. Giờ producer mới nhận ack.'],
+  c_more1: ['Two more messages are written and copied. The line moves right after each.', 'Hai message nữa được ghi và chép. Vạch dịch phải sau mỗi cái.'],
   c_more: ['Readers only see offsets below the line, so never a message that could vanish.', 'Người đọc chỉ thấy offset dưới vạch, nên không bao giờ thấy message có thể biến mất.'],
   q1: ['With acks=1 the leader acks offset 3, then dies before copying.', 'Với acks=1, leader ack offset 3 rồi chết trước khi follower chép.'],
   o_safe: ['The message is safe', 'Message an toàn'], o_lost: ['It is lost, although acked', 'Mất, dù đã ack'],
@@ -5540,7 +5718,9 @@ VIZ['kafka-acks'] = function(el){
   U.PH = {
     send: { s: 0, a: [['send', t('kf6_b_send'), 'p']] },
     copy: { s: 1, a: [['copy', t('kf6_b_copy'), 'p']] },
+    hw: { s: 1, a: [['hw', t('kf6_b_hw'), 'p']] },
     more: { s: 2, a: [['more', t('kf6_b_more'), 'p']] },
+    readl: { s: 2, a: [['readl', t('kf6_b_readl'), 'p']] },
     brk1: { s: 3, a: [['brk1', t('kf6_b_brk1'), 'px']] },
     brk2: { s: 4, a: [['brk2', t('kf6_b_brk2'), 'px']] },
     done: { s: 5, a: [] },
@@ -5602,12 +5782,17 @@ VIZ['kafka-acks'] = function(el){
       U.cap(t('kf6_c_send')); U.go('copy')
     } else if (k === 'copy') {
       await copy(0)
+      U.cap(t('kf6_c_copy1')); U.go('hw')
+    } else if (k === 'hw') {
       S.hw = 1; S.hwGlow = true; draw()
+      await U.wait(700)
       await ackBack(false)
       U.cap(t('kf6_c_copy')); U.go('more'); U.bubble('hw')
     } else if (k === 'more') {
       S.ackMsg = ''
       for (const i of [1, 2]) { await sendTo(i); await copy(i); S.hw = i + 1; S.hwGlow = true; draw() }
+      U.cap(t('kf6_c_more1')); U.go('readl')
+    } else if (k === 'readl') {
       await readUpTo(3)
       U.cap(t('kf6_c_more')); U.go('brk1')
     } else if (k === 'brk1') {
@@ -5635,7 +5820,7 @@ VIZ['kafka-acks'] = function(el){
     }
   }
   init()
-  U.auto([['send', 1500], ['copy', 2300], ['more', 4400]])
+  U.auto(['send', 'copy', 'hw', 'more', 'readl'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -5645,7 +5830,7 @@ kfI18n('kf7_', {
   title: ['Kafka 7 · Commits & failures', 'Kafka 7 · Commit & sự cố'],
   goal: ['See where a crash causes duplicates, losses or a stuck partition.', 'Xem cú sập ở đâu gây trùng, mất, hoặc kẹt partition.'],
   s0: ['Process, then commit', 'Xử lý rồi commit'], s1: ['Crash before commit', 'Sập trước commit'], s2: ['Commit too early', 'Commit quá sớm'], s3: ['Poison message', 'Poison message'], s4: ['Park it in a DLT', 'Đưa vào DLT'],
-  b_p0: ['Read, process, commit', 'Đọc, xử lý, commit'], b_b1: ['💥 Crash before commit', '💥 Sập trước khi commit'], b_b2: ['💥 Auto-commit, then crash', '💥 Auto-commit rồi sập'],
+  b_p0: ['Read and process m0', 'Đọc và xử lý m0'], b_commit: ['Commit', 'Commit'], b_b1: ['💥 Crash before commit', '💥 Sập trước khi commit'], b_b2: ['💥 Auto-commit, then crash', '💥 Auto-commit rồi sập'],
   b_poison: ['💥 Send a broken message', '💥 Gửi message hỏng'], b_dlq: ['Park it in the DLT', 'Đưa nó vào DLT'],
   part: ['PARTITION · payments', 'PARTITION · payments'], committed: ['committed', 'committed'], consumer: ['Consumer', 'Consumer'],
   db: ['CHARGES (DB)', 'CHARGES (DB)'], dlt: ['DEAD-LETTER TOPIC · payments.DLT', 'DEAD-LETTER TOPIC · payments.DLT'],
@@ -5653,6 +5838,7 @@ kfI18n('kf7_', {
   st_auto: ['auto-commit!', 'auto-commit!'], st_retry: ['✕ retry {i}/3', '✕ retry {i}/3'], st_ok: ['idle', 'rảnh'], blocked: ['⛔ partition blocked behind m3', '⛔ partition kẹt sau m3'],
   r_ok: ['{m} charged ✓', '{m} đã trừ ✓'], r_dup: ['{m} charged ×2', '{m} bị trừ ×2'], r_miss: ['{m} never charged', '{m} chưa bao giờ trừ'],
   c_start: ['A consumer charges a card for each payment message.', 'Một consumer trừ tiền thẻ cho mỗi message payment.'],
+  c_p0a: ['The consumer reads m0 and does the work: the card is charged. The bookmark has not moved yet.', 'Consumer đọc m0 và làm việc: thẻ bị trừ tiền. Bookmark chưa di chuyển.'],
   c_p0: ['Process first, then <b>commit</b>: the bookmark now says the next read is offset 1.', 'Xử lý trước, rồi <b>commit</b>: bookmark giờ nói lần đọc tới là offset 1.'],
   q1: ['m1 gets charged, then the consumer crashes before it commits.', 'm1 đã bị trừ tiền, rồi consumer sập trước khi commit.'],
   o_skip: ['m1 is skipped', 'm1 bị bỏ qua'], o_dup: ['m1 is charged twice', 'm1 bị trừ hai lần'], o_fine: ['All fine', 'Không sao'],
@@ -5672,6 +5858,7 @@ VIZ['kafka-commit'] = function(el){
     steps: ['kf7_s0', 'kf7_s1', 'kf7_s2', 'kf7_s3', 'kf7_s4'], on: act, reset: init })
   U.PH = {
     p0: { s: 0, a: [['p0', t('kf7_b_p0'), 'p']] },
+    commit: { s: 0, a: [['commit', t('kf7_b_commit'), 'p']] },
     b1: { s: 1, a: [['b1', t('kf7_b_b1'), 'px']] },
     b2: { s: 2, a: [['b2', t('kf7_b_b2'), 'px']] },
     poison: { s: 3, a: [['poison', t('kf7_b_poison'), 'px']] },
@@ -5719,7 +5906,10 @@ VIZ['kafka-commit'] = function(el){
     if (k === 'p0') {
       await read(0); status(t('kf7_st_proc', { m: 'm0' }))
       await U.wait(350); await charge('m0'); row(t('kf7_r_ok', { m: 'm0' }), 'ok')
-      await U.wait(250); S.bm = 1; S.bmGlow = true; status(t('kf7_st_ok'))
+      await U.wait(250); status(t('kf7_st_ok'))
+      U.cap(t('kf7_c_p0a')); U.go('commit')
+    } else if (k === 'commit') {
+      S.bm = 1; S.bmGlow = true; draw()
       U.cap(t('kf7_c_p0')); U.go('b1'); U.bubble('commit')
     } else if (k === 'b1') {
       await U.ask(t('kf7_q1'), [t('kf7_o_skip'), t('kf7_o_dup'), t('kf7_o_fine')], 1)
@@ -5762,7 +5952,7 @@ VIZ['kafka-commit'] = function(el){
     }
   }
   init()
-  U.auto([['p0', 2600]])
+  U.auto(['p0', 'commit'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -5856,7 +6046,7 @@ VIZ['kafka-journey'] = function(el){
     ['part', () => U.fly([[106, 158], [178, 158]], 'A', 'A', 500)],
     ['leader', () => U.fly([[178, 158], [228, 150], [250, 110], [270, 69], L0], 'A', 'A', 650)],
     ['follow', () => Promise.all([U.fly([L0, [494, 76], [521, 122], [497, 170], L1], 'A', 'A', 750), U.fly([L0, [494, 76], [534, 176], [497, 274], L2], 'A', 'A', 850)])],
-    ['hw', () => U.wait(450)],
+    ['hw', () => U.wait(900)],
     ['ack', () => U.fly([[262, 34], [170, 14], [90, 46], [61, 124]], 'ok', '✓', 700)],
     ['cons', () => U.fly([L0, [494, 64], [560, 100], [612, 120]], 'A', 'A', 650)],
     ['proc', () => U.fly([[612, 120], [698, 120]], 'A', 'A', 450)],
@@ -5883,7 +6073,7 @@ VIZ['kafka-journey'] = function(el){
     }
   }
   init()
-  U.auto(STATIONS.map(() => ['go', 1350]))
+  U.auto(STATIONS.map(() => 'go'))
 }
 
 })()
@@ -5951,7 +6141,7 @@ VIZ['kafka-journey'] = function(el){
     }
     // replace innerHTML only when it changed, so a click in progress is never swallowed
     K.put = (sel, html) => { const n = q(sel); if (n && n.__h !== html) { n.innerHTML = html; n.__h = html } }
-    K.next = html => vzNext(el, '<span>' + (el.__vzAuto && el.__vzAuto.running() ? t('vz_demo') : html) + '</span>')
+    K.next = html => vzNext(el, '<span>' + (el.__vzAuto && el.__vzAuto.running() ? t('vz_playing') : html) + '</span>')
     K.score = () => K.put('.ox-score', K.n ? `<span class="vz-chip">${t('ox_score', { a: K.ok, n: K.n })}</span>` : '')
     K.ask = a => {
       K.pend = a
@@ -6456,7 +6646,7 @@ function mkKit(el){
   }
   // replace innerHTML only when it changed, so a click in progress is never swallowed
   K.put = function(sel, html){ const n = q(sel); if (n && n.__h !== html) { n.innerHTML = html; n.__h = html } }
-  K.next = function(html){ vzNext(el, '<span>' + (el.__vzAuto && el.__vzAuto.running() ? t('vz_demo') : html) + '</span>') }
+  K.next = function(html){ vzNext(el, '<span>' + (el.__vzAuto && el.__vzAuto.running() ? t('vz_playing') : html) + '</span>') }
   K.score = function(){ K.put('.rx-score', K.n ? `<span class="vz-chip">${t('rx_score', { a: K.ok, n: K.n })}</span>` : '') }
   // ask({q, opts:[[key,label]], right, why, go})
   K.ask = function(a){
@@ -6619,7 +6809,7 @@ VIZ['rel-breaker'] = function(el){
 .rb-lw{flex:1;min-width:0}
 .rb-lane{position:relative;height:74px;margin-top:6px;border-top:2px solid var(--border2);border-bottom:2px solid var(--border2);background:var(--bg3);border-radius:6px;cursor:help}
 .rb-lbl{position:absolute;left:8px;top:-10px;font-size:11px;font-weight:700;background:var(--bg);padding:0 6px;color:var(--muted);border-radius:4px}
-.rb-tok{position:absolute;left:0;width:17px;height:17px;border-radius:50%;background:var(--blue);color:#fff;font-size:11px;font-weight:800;line-height:17px;text-align:center;transition:left .5s linear,opacity .4s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.rb-tok{position:absolute;left:0;width:17px;height:17px;border-radius:50%;background:var(--blue);color:#fff;font-size:11px;font-weight:800;line-height:17px;text-align:center;transition:left .8s linear,opacity .4s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
 .rb-tok.retry{background:var(--amber)}.rb-tok.ok{background:var(--green)}.rb-tok.fail{background:var(--red)}.rb-tok.rej{background:var(--muted)}
 .rb-light{display:flex;flex-wrap:wrap;gap:4px;align-items:center;justify-content:center;margin-top:8px;padding:6px;border-radius:10px;background:var(--bg3)}
 .rb-light[hidden],.rb-legend[hidden]{display:none}
@@ -6695,9 +6885,9 @@ VIZ['rel-breaker'] = function(el){
       d.style.top = (7 + (row % 3) * 21) + 'px'
       lane.appendChild(d); void d.offsetWidth
       d.style.left = res === 'rej' ? 'calc(50% - 9px)' : 'calc(100% - 19px)'
-      setTimeout(function(){ d.textContent = res === 'ok' ? '✓' : res === 'fail' ? '✗' : '⛔'; d.classList.add(res) }, 520)
-      setTimeout(function(){ d.style.opacity = '0' }, 1100)
-      setTimeout(function(){ d.remove() }, 1600)
+      setTimeout(function(){ d.textContent = res === 'ok' ? '✓' : res === 'fail' ? '✗' : '⛔'; d.classList.add(res) }, 850)
+      setTimeout(function(){ d.style.opacity = '0' }, 1700)
+      setTimeout(function(){ d.remove() }, 2200)
     }, delay)
   }
   function spawnRow(r){
@@ -6972,7 +7162,7 @@ VIZ['rel-idempotency'] = function(el){
   }
   function run(){
     fresh(); running = true; draw(); refresh(); applyEv()
-    timer = vzTick(el, function(){ if (S.n >= S.ev.length) finish(); else applyEv() }, 1300)
+    timer = vzPace(el, function(){ if (S.n >= S.ev.length) finish(); else applyEv() })
   }
   wire(el, K, function(tg){
     const b = tg.closest('button'); if (!b) return
@@ -7117,7 +7307,7 @@ VIZ['rel-outbox'] = function(el){
 .ro-gap.hot circle{stroke:var(--red);stroke-width:4}
 .ro-gap:focus-visible circle{stroke:var(--accent);stroke-width:4}
 @keyframes ro-glow{0%,100%{opacity:1}50%{opacity:.5}}
-.ro-tk{transition:transform .45s ease-in-out;pointer-events:none}
+.ro-tk{transition:transform .75s ease-in-out;pointer-events:none}
 .ro-def{cursor:help}
 @media (prefers-reduced-motion:reduce){.ro-gap{animation:none}.ro-tk{transition:none}}
 </style>
@@ -7197,7 +7387,7 @@ VIZ['rel-outbox'] = function(el){
   }
   function moveTok(pts){
     pts.forEach(function(name, i){
-      setTimeout(function(){ const k = q('.ro-tk'), p = G.tok[name]; if (k && k.style) k.style.transform = `translate(${p[0]}px,${p[1]}px)` }, i * 380)
+      setTimeout(function(){ const k = q('.ro-tk'), p = G.tok[name]; if (k && k.style) k.style.transform = `translate(${p[0]}px,${p[1]}px)` }, i * 700)
     })
     if (pts.length) S.tok = pts[pts.length - 1]
   }
@@ -7257,7 +7447,7 @@ VIZ['rel-outbox'] = function(el){
     fresh(); walkN = 0; draw()
     const list = script(mode, gap, inbox); let i = 0
     running = true; refresh(); applyEv(list[i++])
-    timer = vzTick(el, function(){
+    timer = vzPace(el, function(){
       if (i < list.length) { applyEv(list[i++]); return }
       stop()
       const f = list[list.length - 1].fx
@@ -7265,7 +7455,7 @@ VIZ['rel-outbox'] = function(el){
       if (mode === 'dual') M.dualCrashed = true
       else if (gap === 'c') { M.relayCrashed = true; if (inbox) M.inboxRan = true }
       refresh()
-    }, 1400)
+    })
   }
   wire(el, K, function(tg){
     const gp = tg.closest('[data-gap]')
@@ -7344,7 +7534,7 @@ VIZ['rel-saga'] = function(el){
 .rs-svg{display:block;width:100%;max-width:780px;margin:0 auto;overflow:visible}
 .rs-svg.narrow{max-width:340px}
 .rs-svg text{font-family:inherit}
-.rs-tk{transition:transform .55s ease-in-out;pointer-events:none}
+.rs-tk{transition:transform .8s ease-in-out;pointer-events:none}
 .rs-box{transition:fill .35s,stroke .35s}
 .rs-def{cursor:help}
 @media (prefers-reduced-motion:reduce){.rs-tk{transition:none}}
@@ -7431,10 +7621,10 @@ VIZ['rel-saga'] = function(el){
     fresh(); draw()
     const l = plan(failAt, flake); let i = 0
     running = true; refresh(); apply(l[0][0], l[i++][1])
-    timer = vzTick(el, function(){
+    timer = vzPace(el, function(){
       if (i >= l.length) { stop(); if (failAt === null) { st = ['done', 'done', 'done', 'done']; draw() } after(); refresh(); return }
       apply(l[i][0], l[i][1]); i++
-    }, 1300)
+    })
   }
   function happyDone(){ st = ['done', 'done', 'done', 'done']; draw(); ph = 1; vzCaption(el, t('rs_c_happy')); K.clear(); K.banner('ok', t('rs_o_happy')) }
   wire(el, K, function(tg){

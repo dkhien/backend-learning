@@ -74,7 +74,7 @@ function mkKit(el){
   }
   // replace innerHTML only when it changed, so a click in progress is never swallowed
   K.put = function(sel, html){ const n = q(sel); if (n && n.__h !== html) { n.innerHTML = html; n.__h = html } }
-  K.next = function(html){ vzNext(el, '<span>' + (el.__vzAuto && el.__vzAuto.running() ? t('vz_demo') : html) + '</span>') }
+  K.next = function(html){ vzNext(el, '<span>' + (el.__vzAuto && el.__vzAuto.running() ? t('vz_playing') : html) + '</span>') }
   K.score = function(){ K.put('.rx-score', K.n ? `<span class="vz-chip">${t('rx_score', { a: K.ok, n: K.n })}</span>` : '') }
   // ask({q, opts:[[key,label]], right, why, go})
   K.ask = function(a){
@@ -237,7 +237,7 @@ VIZ['rel-breaker'] = function(el){
 .rb-lw{flex:1;min-width:0}
 .rb-lane{position:relative;height:74px;margin-top:6px;border-top:2px solid var(--border2);border-bottom:2px solid var(--border2);background:var(--bg3);border-radius:6px;cursor:help}
 .rb-lbl{position:absolute;left:8px;top:-10px;font-size:11px;font-weight:700;background:var(--bg);padding:0 6px;color:var(--muted);border-radius:4px}
-.rb-tok{position:absolute;left:0;width:17px;height:17px;border-radius:50%;background:var(--blue);color:#fff;font-size:11px;font-weight:800;line-height:17px;text-align:center;transition:left .5s linear,opacity .4s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.rb-tok{position:absolute;left:0;width:17px;height:17px;border-radius:50%;background:var(--blue);color:#fff;font-size:11px;font-weight:800;line-height:17px;text-align:center;transition:left .8s linear,opacity .4s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
 .rb-tok.retry{background:var(--amber)}.rb-tok.ok{background:var(--green)}.rb-tok.fail{background:var(--red)}.rb-tok.rej{background:var(--muted)}
 .rb-light{display:flex;flex-wrap:wrap;gap:4px;align-items:center;justify-content:center;margin-top:8px;padding:6px;border-radius:10px;background:var(--bg3)}
 .rb-light[hidden],.rb-legend[hidden]{display:none}
@@ -313,9 +313,9 @@ VIZ['rel-breaker'] = function(el){
       d.style.top = (7 + (row % 3) * 21) + 'px'
       lane.appendChild(d); void d.offsetWidth
       d.style.left = res === 'rej' ? 'calc(50% - 9px)' : 'calc(100% - 19px)'
-      setTimeout(function(){ d.textContent = res === 'ok' ? '✓' : res === 'fail' ? '✗' : '⛔'; d.classList.add(res) }, 520)
-      setTimeout(function(){ d.style.opacity = '0' }, 1100)
-      setTimeout(function(){ d.remove() }, 1600)
+      setTimeout(function(){ d.textContent = res === 'ok' ? '✓' : res === 'fail' ? '✗' : '⛔'; d.classList.add(res) }, 850)
+      setTimeout(function(){ d.style.opacity = '0' }, 1700)
+      setTimeout(function(){ d.remove() }, 2200)
     }, delay)
   }
   function spawnRow(r){
@@ -590,7 +590,7 @@ VIZ['rel-idempotency'] = function(el){
   }
   function run(){
     fresh(); running = true; draw(); refresh(); applyEv()
-    timer = vzTick(el, function(){ if (S.n >= S.ev.length) finish(); else applyEv() }, 1300)
+    timer = vzPace(el, function(){ if (S.n >= S.ev.length) finish(); else applyEv() })
   }
   wire(el, K, function(tg){
     const b = tg.closest('button'); if (!b) return
@@ -735,7 +735,7 @@ VIZ['rel-outbox'] = function(el){
 .ro-gap.hot circle{stroke:var(--red);stroke-width:4}
 .ro-gap:focus-visible circle{stroke:var(--accent);stroke-width:4}
 @keyframes ro-glow{0%,100%{opacity:1}50%{opacity:.5}}
-.ro-tk{transition:transform .45s ease-in-out;pointer-events:none}
+.ro-tk{transition:transform .75s ease-in-out;pointer-events:none}
 .ro-def{cursor:help}
 @media (prefers-reduced-motion:reduce){.ro-gap{animation:none}.ro-tk{transition:none}}
 </style>
@@ -815,7 +815,7 @@ VIZ['rel-outbox'] = function(el){
   }
   function moveTok(pts){
     pts.forEach(function(name, i){
-      setTimeout(function(){ const k = q('.ro-tk'), p = G.tok[name]; if (k && k.style) k.style.transform = `translate(${p[0]}px,${p[1]}px)` }, i * 380)
+      setTimeout(function(){ const k = q('.ro-tk'), p = G.tok[name]; if (k && k.style) k.style.transform = `translate(${p[0]}px,${p[1]}px)` }, i * 700)
     })
     if (pts.length) S.tok = pts[pts.length - 1]
   }
@@ -875,7 +875,7 @@ VIZ['rel-outbox'] = function(el){
     fresh(); walkN = 0; draw()
     const list = script(mode, gap, inbox); let i = 0
     running = true; refresh(); applyEv(list[i++])
-    timer = vzTick(el, function(){
+    timer = vzPace(el, function(){
       if (i < list.length) { applyEv(list[i++]); return }
       stop()
       const f = list[list.length - 1].fx
@@ -883,7 +883,7 @@ VIZ['rel-outbox'] = function(el){
       if (mode === 'dual') M.dualCrashed = true
       else if (gap === 'c') { M.relayCrashed = true; if (inbox) M.inboxRan = true }
       refresh()
-    }, 1400)
+    })
   }
   wire(el, K, function(tg){
     const gp = tg.closest('[data-gap]')
@@ -962,7 +962,7 @@ VIZ['rel-saga'] = function(el){
 .rs-svg{display:block;width:100%;max-width:780px;margin:0 auto;overflow:visible}
 .rs-svg.narrow{max-width:340px}
 .rs-svg text{font-family:inherit}
-.rs-tk{transition:transform .55s ease-in-out;pointer-events:none}
+.rs-tk{transition:transform .8s ease-in-out;pointer-events:none}
 .rs-box{transition:fill .35s,stroke .35s}
 .rs-def{cursor:help}
 @media (prefers-reduced-motion:reduce){.rs-tk{transition:none}}
@@ -1049,10 +1049,10 @@ VIZ['rel-saga'] = function(el){
     fresh(); draw()
     const l = plan(failAt, flake); let i = 0
     running = true; refresh(); apply(l[0][0], l[i++][1])
-    timer = vzTick(el, function(){
+    timer = vzPace(el, function(){
       if (i >= l.length) { stop(); if (failAt === null) { st = ['done', 'done', 'done', 'done']; draw() } after(); refresh(); return }
       apply(l[i][0], l[i][1]); i++
-    }, 1300)
+    })
   }
   function happyDone(){ st = ['done', 'done', 'done', 'done']; draw(); ph = 1; vzCaption(el, t('rs_c_happy')); K.clear(); K.banner('ok', t('rs_o_happy')) }
   wire(el, K, function(tg){

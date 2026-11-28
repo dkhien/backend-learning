@@ -342,11 +342,12 @@ Object.assign(VIZ, {
       const leaf = Object.keys(nodes).find(id => id[0] === 'l' && v >= nodes[id].range[0] && v <= nodes[id].range[1])
       const seq = [['root', t('lg_bt_c1', { v })], [branch, t('lg_bt_c2', { v, l: nodes[branch].label })], [leaf, t('lg_bt_c3', { l: nodes[leaf].label })], ['heap', t('lg_bt_c4')]]
       $('[data-chip]').textContent = t('lg_bt_chip', { n: 0 })
+      const at = vzSchedule(seq.map(x => x[1]))
       seq.forEach(([id, cap], i) => T.later(() => {
         g(id).style.opacity = '1'; vzFlash(g(id).querySelector('rect'))
         vzCaption(el, cap); $('[data-chip]').textContent = t('lg_bt_chip', { n: i + 1 })
         if (i === seq.length - 1) T.later(() => { vzCaption(el, t('lg_bt_c5', { n: seq.length })); busy = false; used++; guide() }, 900)
-      }, 200 + i * 800))
+      }, at[i]))
       guide()
     }
     function reset() { T.stop(); busy = false; used = 0; $$('.viz-val-btn').forEach(b => b.classList.remove('active')); Object.keys(nodes).concat('heap').forEach(id => { g(id).style.opacity = '1' }); $('[data-chip]').textContent = t('lg_bt_chip', { n: 0 }); vzCaption(el, t('lg_bt_c0')); guide() }
@@ -531,6 +532,7 @@ Object.assign(VIZ, {
     function clear() { el.querySelectorAll('.viz-arrow').forEach(a => a.remove()) }
     function go() {
       T.start(); clear(); busy = true
+      const tcpAt = vzSchedule(ev.map((e, i) => t('lg_tcp_c' + (i + 1))), 150)
       ev.forEach(([dir, label, y, c, ph], i) => T.later(() => {
         const a = document.createElement('div'); a.className = 'viz-arrow'
         a.style.cssText = `position:absolute;top:${y}px;left:0;right:0;display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;color:var(${c})`
@@ -539,7 +541,7 @@ Object.assign(VIZ, {
         $('#tcp-timeline').appendChild(a); vzFlash(a)
         vzCaption(el, t('lg_tcp_c' + (i + 1)))
         if (i === ev.length - 1) T.later(() => { busy = false; ran = true; guide() }, 500); else guide(ph)
-      }, 150 + i * 900))
+      }, tcpAt[i]))
       guide(0)
     }
     el.addEventListener('click', e => {
@@ -576,11 +578,12 @@ Object.assign(VIZ, {
     const clear = () => $$('.viz-proxy-box').forEach(b => { b.style.boxShadow = '' })
     function run(m) {
       T.start(); clear(); busy = true
+      const pxAt = vzSchedule(SC[m].map(x => t('lg_px_' + x[1])))
       SC[m].forEach(([who, key, c], i) => T.later(() => {
         clear(); const b = $('.viz-proxy-box.' + who); b.style.boxShadow = `0 0 0 2px var(${c})`; vzFlash(b)
         vzCaption(el, t('lg_px_' + key))
         if (i === SC[m].length - 1) { busy = false; ran[m] = true; guide() }
-      }, 200 + i * 1000))
+      }, pxAt[i]))
       guide()
     }
     el.addEventListener('click', e => {
@@ -654,13 +657,14 @@ VIZ.hpa = function (el) {
   function clear() { ;['cpu', 'pod', 'ph'].forEach(k => { $(`[data-l="${k}"]`).innerHTML = '' }); $('[data-warn]').hidden = true }
   function go() {
     T.start(); clear(); busy = true
+    const hpaAt = vzSchedule(P.map((x, i) => t('lg_hpa_c' + i)), 150)
     P.forEach(([cpu, pods, c], i) => T.later(() => {
       $('[data-l="cpu"]').appendChild(cell(cpu + '%', cpu > 50 ? '--red' : cpu > 30 ? '--amber' : '--green', cpu > 50 ? 'var(--red-bg)' : ''))
       $('[data-l="pod"]').appendChild(cell(t('lg_hpa_unit', { n: pods }), pods > 2 ? '--blue' : '--muted'))
       const ph = cell(t('lg_hpa_p' + i), c); $('[data-l="ph"]').appendChild(ph); vzFlash(ph)
       vzCaption(el, t('lg_hpa_c' + i))
       if (i === P.length - 1) T.later(() => { busy = false; ran = true; $('[data-warn]').hidden = false; guide() }, 500); else guide(stage[i])
-    }, 150 + i * 700))
+    }, hpaAt[i]))
     guide(0)
   }
   el.addEventListener('click', e => {

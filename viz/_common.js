@@ -4,7 +4,7 @@
 // - No external libraries. Use CSS variables / .vz-* classes so all three themes work.
 // - Timers: use vzTick (stops itself when the element leaves the DOM, e.g. on language switch).
 // - Guidance (docs/superpowers/guides/visual-guide.md): vzSteps (step strip), vzNext (NEXT line),
-//   vzPrimary (the one pulsing button), vzFlash (highlight what changed), vzAutoplay (demo on first view).
+//   vzPrimary (the one pulsing button), vzFlash (highlight what changed), vzAutoplay (manual Back/Next + opt-in Play demo).
 //   The renderer calls vzGuide(el) after every mount: it pulses the first primary action + "Start here".
 
 function vzI18n(en, vi){ Object.assign(I18N_UI.en, en); Object.assign(I18N_UI.vi, vi) }
@@ -105,7 +105,7 @@ function vzIsActionBtn(b){
   if (vz === 'reset' || vz === 'replay') return false
   if (b.hasAttribute && b.hasAttribute('data-speed')) return false
   if (b.classList && (b.classList.contains('viz-btn-reset') || b.classList.contains('copy-btn'))) return false
-  if (b.closest && b.closest('.vz-speed')) return false
+  if (b.closest && (b.closest('.vz-speed') || b.closest('.vz-demo'))) return false
   return true
 }
 function vzFirstAction(el){
@@ -133,82 +133,199 @@ function vzGuide(el){
   ;['click', 'change', 'keydown'].forEach(ev => el.addEventListener(ev, done, true))
 }
 
-// Autoplay the happy path once when the viz first scrolls into view.
-// steps = [{ run(), caption?, ms? }]; opts = { ms=1700, delay=600, reset(), onStop(i, finished), next, replay=true }.
-// Any click/tap/keypress inside el stops it instantly. Honours prefers-reduced-motion, pauses off-screen,
-// stops for good when el leaves the DOM. Returns { start, stop, replay, running, index }.
+// Reading time for an animation the learner started themselves (a run that swaps captions on its own):
+// max(2500 ms, 500 ms + 280 ms per word). vzSchedule turns a list of captions into start offsets.
+function vzReadMs(text){ return Math.max(2500, 500 + 280 * vzWords(text)) }
+function vzSchedule(captions, first){
+  const out = []; let at = first == null ? 200 : first
+  ;(captions || []).forEach(c => { out.push(at); at += vzReadMs(c) })
+  return out
+}
+// Like vzTick, but every step waits vzReadMs(current caption) before the next one (clearInterval-compatible handle).
+function vzPace(el, fn){
+  const hold = () => { const c = el.querySelector && el.querySelector('.vz-caption-text'); return Date.now() + vzReadMs(c ? c.innerHTML : '') }
+  let nextAt = hold()   // the caller has just shown the first caption
+  const id = setInterval(() => {
+    if (!el.isConnected) { clearInterval(id); return }
+    const now = Date.now()
+    if (now < nextAt) return
+    fn()
+    nextAt = hold()
+  }, 150)
+  return id
+}
+
+// ── Guided demo: manual first, Play only when the learner asks ──────────────────────────
+// Words in a caption/HTML snippet, and the reading time we owe the learner per step.
+function vzWords(html){
+  const s = String(html == null ? '' : html).replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').trim()
+  return s ? s.split(/\s+/).length : 0
+}
+// Dwell before an automatic advance: max(4000 ms, 700 ms + 330 ms per word).
+function vzDwellMs(text){ return Math.max(4000, 700 + 330 * vzWords(text)) }
+
+// steps = [{ run(), caption?, key? }]  (run may return a Promise; `false` = refused, step not counted)
+// opts  = { reset() (required), onStop(i, finished), sync (viz reports progress via ctl.notify/setIndex),
+//           where() (current step index derived from the viz state), extraText() (extra words to read) }
+// Nothing starts by itself: a control row (◀ Back · Next ▸ · ▶ Play demo) steps manually; ▶ Play advances
+// automatically only after being pressed, waiting vzDwellMs(caption) per step; any click/key in the viz,
+// scrolling it out of view or ⏸ Pause stops it. Back = reset() + silent replay of steps 0..i-2 (el.__vzSilent).
+// prefers-reduced-motion: no Play button (manual only). Returns the controller.
 function vzAutoplay(el, steps, opts){
-  const o = Object.assign({ ms: 1700, delay: 600, replay: true }, opts || {})
-  let i = 0, timer = null, on = false, visible = false, started = false
+  const o = Object.assign({}, opts || {})
+  const n = (steps || []).length
+  let i = 0, playing = false, paused = false, busy = false, diverged = false, visible = true, timer = null, tk = 0
+  const reduced = vzReducedMotion()
   const clear = () => { if (timer !== null) { clearTimeout(timer); timer = null } }
-  const replayBtn = () => el.querySelector('.vz-replay')
-  const showReplay = show => { const b = replayBtn(); if (b) { if (show) b.removeAttribute('hidden'); else b.setAttribute('hidden', '') } }
-  function stop(finished){
-    if (!on) return
-    on = false; clear()
-    showReplay(true)
-    if (o.onStop) o.onStop(i, !!finished)
-    if (el.__vzGuidePending) { el.__vzGuidePending = false; vzGuide(el) }
+  const $ = s => el.querySelector(s)
+  let row = $('.vz-demo')
+  if (!row) {
+    row = vzSlot(el, 'vz-demo')
+    row.className = 'vz-demo'
+    row.innerHTML = `<button class="vz-demo-btn" data-demo="back">${t('vz_back')}</button>` +
+      `<button class="vz-demo-btn vz-demo-next" data-demo="next">${t('vz_nextbtn')}</button>` +
+      (reduced ? '' : `<button class="vz-demo-btn" data-demo="play">${t('vz_play_demo')}</button>`) +
+      `<span class="vz-demo-pos" aria-live="polite"></span>` +
+      `<button class="vz-demo-btn vz-replay" data-demo="replay" hidden>${t('vz_replay')}</button>`
   }
-  function tick(){
-    timer = null
-    if (!on) return
-    if (!el.isConnected) { on = false; return }
-    if (!visible) { timer = setTimeout(tick, 300); return }
-    if (i >= steps.length) { stop(true); return }
-    const s = steps[i]
-    try { s.run && s.run() } catch (e) { on = false; throw e }
-    if (s.caption) vzCaption(el, s.caption)
-    i++
-    timer = setTimeout(tick, s.ms || o.ms)
-  }
-  function start(){
-    if (on || !steps || !steps.length) return
-    on = true; started = true; i = 0
-    showReplay(false)
-    if (el.querySelector('.vz-start-bubble')) {   // the "Start here" guide waits for the demo to end
-      el.querySelectorAll('.vz-start-bubble').forEach(x => x.remove())
-      el.querySelectorAll('.vz-start').forEach(x => x.classList.remove('vz-start'))
-      el.__vzGuidePending = true
+  const btn = k => row.querySelector(`[data-demo="${k}"]`)
+  const setHidden = (b, h) => { if (b) { if (h) b.setAttribute('hidden', ''); else b.removeAttribute('hidden') } }
+  const setDis = (b, d) => { if (b) { if (d) b.setAttribute('disabled', ''); else b.removeAttribute('disabled') } }
+  function ui(){
+    const fin = i >= n, bk = btn('back'), nx = btn('next'), pl = btn('play'), rp = btn('replay'), pos = row.querySelector('.vz-demo-pos')
+    setHidden(bk, diverged); setHidden(nx, diverged); setHidden(pl, diverged || fin)
+    setDis(bk, i === 0 && !busy); setDis(nx, busy || fin)
+    if (pl) {
+      pl.textContent = playing ? t('vz_pause') : paused ? t('vz_resume') : t('vz_play_demo')
+      pl.classList.toggle('on', playing)
     }
-    vzNext(el, o.next || t('vz_demo'))
-    timer = setTimeout(tick, o.delay)
+    if (rp) { rp.textContent = fin && !diverged ? t('vz_done') + ' · ' + t('vz_replay') : t('vz_replay'); setHidden(rp, !(fin || diverged)) }
+    if (pos) pos.textContent = diverged ? '' : Math.min(i, n) + ' / ' + n
   }
-  function replay(){ stop(false); if (o.reset) o.reset(); start() }
-  const ctl = { start, stop: () => stop(false), replay, running: () => on, index: () => i }
+  function notifyStop(){ if (o.onStop) o.onStop(i, i >= n && !diverged); if (el.__vzGuidePending && !playing) { el.__vzGuidePending = false; vzGuide(el) } }
+  // Apply steps[idx]; cb(ok) after it (and its returned promise) finished; ignored if superseded.
+  function apply(idx, silent, cb){
+    const s = steps[idx], my = tk
+    el.__vzSilent = !!silent
+    let r
+    try { r = s.run && s.run() } catch (e) { el.__vzSilent = false; busy = false; throw e }
+    const fin = v => {
+      if (my !== tk) return
+      el.__vzSilent = false
+      if (s.caption) vzCaption(el, s.caption)
+      cb(v !== false)
+    }
+    if (r && typeof r.then === 'function') r.then(fin, () => fin(false)); else fin(r)
+  }
+  function pause(){
+    if (!playing) return
+    playing = false; paused = i < n; clear(); ui(); notifyStop()
+  }
+  function readText(){
+    const c = $('.vz-caption-text')
+    return (c ? c.innerHTML : '') + ' ' + (o.extraText ? o.extraText() : '')
+  }
+  function runNext(cb){
+    if (busy || i >= n || diverged) return
+    busy = true; ui()
+    apply(i, false, ok => {
+      busy = false
+      if (ok) i++
+      ui()
+      cb && cb(ok)
+    })
+  }
+  function afterManual(){ if (i >= n) notifyStop(); else if (o.onStop) o.onStop(i, false) }
+  function next(){ if (playing) pause(); runNext(afterManual) }
+  function back(){
+    pause(); clear(); tk++
+    const target = Math.max(0, i - 1)
+    busy = true; i = 0; diverged = false; el.__vzSilent = true
+    try { if (o.reset) o.reset() } finally { el.__vzSilent = false }
+    ui()
+    const go = () => {
+      if (i >= target) { busy = false; ui(); afterManual(); return }
+      apply(i, true, ok => { if (ok) i++; else { busy = false; ui(); return } go() })
+    }
+    go()
+  }
+  function loop(){
+    timer = null
+    if (!playing) return
+    if (!el.isConnected) { playing = false; return }
+    if (i >= n) { finish(); return }
+    runNext(ok => {
+      if (!playing) return
+      if (i >= n) { finish(); return }
+      vzNext(el, t('vz_playing')); vzPrimary(el, null)
+      timer = setTimeout(loop, ok ? vzDwellMs(readText()) : 600)
+    })
+  }
+  function finish(){ playing = false; paused = false; clear(); ui(); notifyStop() }
+  function play(){
+    if (reduced || playing || !n) return
+    if (i >= n || diverged) { restart(false); }
+    playing = true; paused = false
+    el.querySelectorAll('.vz-start-bubble').forEach(x => x.remove())
+    el.querySelectorAll('.vz-start').forEach(x => x.classList.remove('vz-start'))
+    ui(); loop()
+  }
+  function restart(thenPlay){
+    playing = false; paused = false; clear(); tk++; busy = false; i = 0; diverged = false
+    el.__vzSilent = true
+    try { if (o.reset) o.reset() } finally { el.__vzSilent = false }
+    ui(); afterManual()
+    if (thenPlay) play()
+  }
+  const ctl = {
+    start: play, play, pause, stop: pause, next, back, replay: () => restart(!reduced),
+    running: () => playing, index: () => i, busy: () => busy, diverged: () => diverged,
+    setIndex(k){ i = Math.max(0, Math.min(n, k)); ui() },
+    diverge(){ if (!diverged) { diverged = true; pause(); ui() } },
+    // The learner used the viz's own control for step key k: stay in sync if it is the expected one.
+    notify(k){ if (diverged) return; if (steps[i] && steps[i].key === k) { i++; ui() } else ctl.diverge() }
+  }
   el.__vzAuto = ctl
+  row.addEventListener('click', ev => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('[data-demo]') : null
+    if (!b) return
+    ev.stopPropagation()
+    const k = b.getAttribute('data-demo')
+    if (k === 'next') next()
+    else if (k === 'back') back()
+    else if (k === 'play') { if (playing) pause(); else play() }
+    else if (k === 'replay') restart(!reduced)
+  })
   const interrupt = ev => {
-    if (!on) return
-    if (ev.target && ev.target.closest && ev.target.closest('.vz-replay')) return
-    stop(false)
+    const tg = ev.target
+    if (tg && tg.closest && tg.closest('.vz-demo')) return
+    if (playing) pause()
+    if (ev.type !== 'click' || !tg || !tg.closest) return
+    if (tg.closest('[data-vz="reset"]')) { tk++; busy = false; i = 0; diverged = false; ui(); return }
+    if (o.where) { setTimeout(() => { if (!diverged) { i = Math.max(0, Math.min(n, o.where())); ui() } }, 0); return }
+    if (o.sync) return
+    const own = tg.closest('button, select, input')
+    if (own && !tg.closest('.kfv-bx') && !tg.closest('[data-term]')) ctl.diverge()
   }
   ;['pointerdown', 'click', 'keydown'].forEach(ev => el.addEventListener(ev, interrupt, true))
-  if (o.replay) {
-    const row = el.querySelector('.vz-controls')
-    if (row && !replayBtn()) {
-      const b = document.createElement('button')
-      b.className = 'viz-btn viz-btn-reset vz-replay'; b.setAttribute('data-vz', 'replay'); b.setAttribute('hidden', '')
-      b.textContent = t('vz_replay')
-      b.addEventListener('click', replay)
-      row.appendChild(b)
-    }
-  }
-  if (vzReducedMotion()) return ctl
   if (typeof IntersectionObserver === 'function') {
     const io = new IntersectionObserver(entries => {
-      entries.forEach(e => { visible = e.isIntersecting; if (visible && !started) start() })
+      entries.forEach(e => { visible = e.isIntersecting; if (!visible && playing) pause() })
       if (!el.isConnected) io.disconnect()
-    }, { threshold: 0.35 })
+    }, { threshold: 0.2 })
     io.observe(el)
-  } else { visible = true; start() }
+  }
+  ui()
   return ctl
 }
 
 vzI18n(
   { vz_try: 'Try:', vz_expect: 'Expect:', vz_see: 'What should I see?', vz_happening: "What's happening:", vz_next: 'Next:',
     vz_play: '▶ Play', vz_pause: '⏸ Pause', vz_step: 'Step ▸', vz_reset: '↺ Reset', vz_slow: 'Slow', vz_normal: 'Normal', vz_fast: 'Fast',
-    vz_speed: 'Speed', vz_start_here: '👆 Start here', vz_replay: '↺ Watch again', vz_demo: 'Watching the demo… click anywhere to take over.' },
+    vz_speed: 'Speed', vz_start_here: '👆 Start here', vz_replay: '↺ Watch again', vz_done: 'Done', vz_back: '◀ Back', vz_nextbtn: 'Next ▸', vz_play_demo: '▶ Play demo', vz_resume: '▶ Resume',
+    vz_playing: 'Playing the demo. Press ⏸ Pause or click anywhere to take over.' },
   { vz_try: 'Thử:', vz_expect: 'Kỳ vọng:', vz_see: 'Mình sẽ thấy gì?', vz_happening: 'Đang xảy ra:', vz_next: 'Tiếp theo:',
     vz_play: '▶ Chạy', vz_pause: '⏸ Tạm dừng', vz_step: 'Bước ▸', vz_reset: '↺ Đặt lại', vz_slow: 'Chậm', vz_normal: 'Thường', vz_fast: 'Nhanh',
-    vz_speed: 'Tốc độ', vz_start_here: '👆 Bắt đầu ở đây', vz_replay: '↺ Xem lại', vz_demo: 'Đang chạy demo… bấm vào bất kỳ đâu để tự điều khiển.' }
+    vz_speed: 'Tốc độ', vz_start_here: '👆 Bắt đầu ở đây', vz_replay: '↺ Xem lại', vz_done: 'Xong', vz_back: '◀ Lùi', vz_nextbtn: 'Tiếp ▸', vz_play_demo: '▶ Chạy demo', vz_resume: '▶ Chạy tiếp',
+    vz_playing: 'Đang chạy demo. Bấm ⏸ Tạm dừng hoặc bấm vào bất kỳ đâu để tự điều khiển.' }
 )

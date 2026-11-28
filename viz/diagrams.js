@@ -59,7 +59,7 @@ function dgxLesson(el, cfg) {
   const tx = (key, vars) => t(cfg.k + '_' + key, vars)
   const term = (id, label) => `<span class="dgx-term" data-term="${id}" role="button" tabindex="0">${label}</span>`
   const breaks = cfg.breaks || []
-  let s, pos, busy, asking, done, score, result, run = 0, touched = false, prev = null, auto = null, bubbleId = null
+  let s, pos, busy, asking, done, score, result, run = 0, prev = null, auto = null, bubbleId = null
 
   el.innerHTML = vzShell(`${tx('title')}<span class="dgx-goal">${tx('goal')}</span>`, `${dgxCSS}
     <div class="dgx-pic"></div>
@@ -148,7 +148,7 @@ function dgxLesson(el, cfg) {
     }
 
     const nb = nextBreak()
-    if (auto && auto.running()) { vzNext(el, t('vz_demo')); vzPrimary(el, null) }
+    if (auto && auto.running()) { vzNext(el, t('vz_playing')); vzPrimary(el, null) }
     else if (busy) { vzNext(el, t('dgx_watch')); vzPrimary(el, null) }
     else if (asking >= 0) { vzNext(el, t('dgx_pick')); vzPrimary(el, null) }
     else if (!happy) { say(t('dgx_click', { b: tx(flow[pos].b) })); vzPrimary(el, step) }
@@ -158,7 +158,7 @@ function dgxLesson(el, cfg) {
 
   function reset() {
     run++
-    s = cfg.init(); pos = 0; busy = false; asking = -1; done = []; score = { n: 0, ok: 0 }; result = null; touched = false; prev = null
+    s = cfg.init(); pos = 0; busy = false; asking = -1; done = []; score = { n: 0, ok: 0 }; result = null; prev = null
     picture()
     vzCaption(el, tx('c0'))
     guide()
@@ -187,7 +187,7 @@ function dgxLesson(el, cfg) {
       f.set(s)
       picture(f.term)
       vzCaption(el, tx(f.cap))
-      if (n < b.frames.length) setTimeout(frame, cfg.frameMs || 1500)
+      if (n < b.frames.length) setTimeout(frame, vzReadMs(tx(f.cap)))
       else { busy = false; done[i] = true; result = { b, ok: j === b.a } }
       guide()
     }
@@ -216,10 +216,8 @@ function dgxLesson(el, cfg) {
   })
 
   reset()
-  // The demo only drives an untouched visual: a learner who already clicked keeps control.
-  ;['pointerdown', 'click', 'keydown'].forEach(ev => el.addEventListener(ev, () => { touched = true }, true))
-  auto = vzAutoplay(el, cfg.flow.map((f, i) => ({ run: () => { if (touched) { auto.stop(); return } if (pos === i) advance() } })),
-    { ms: cfg.ms || 1800, reset, onStop: () => guide() })
+  auto = vzAutoplay(el, cfg.flow.map((f, i) => ({ run: () => { if (busy) return false; if (pos === i) advance() } })),
+    { reset, onStop: () => guide(), where: () => pos })
 }
 
 // ── 1. Partition pruning ─────────────────────────────────────

@@ -61,7 +61,7 @@
     }
     // replace innerHTML only when it changed, so a click in progress is never swallowed
     K.put = (sel, html) => { const n = q(sel); if (n && n.__h !== html) { n.innerHTML = html; n.__h = html } }
-    K.next = html => vzNext(el, '<span>' + (el.__vzAuto && el.__vzAuto.running() ? t('vz_demo') : html) + '</span>')
+    K.next = html => vzNext(el, '<span>' + (el.__vzAuto && el.__vzAuto.running() ? t('vz_playing') : html) + '</span>')
     K.score = () => K.put('.ox-score', K.n ? `<span class="vz-chip">${t('ox_score', { a: K.ok, n: K.n })}</span>` : '')
     K.ask = a => {
       K.pend = a

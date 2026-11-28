@@ -253,7 +253,7 @@ VIZ['cache-stampede'] = function (el) {
   function playScene(n) {
     const g = ++gen; busy = true; draw()
     let i = 0
-    const go = () => { if (g !== gen || !el.isConnected) return; A.tick(); B.tick(); tickN++; i++; busy = i < n; draw(); if (i < n) setTimeout(go, 1000) }
+    const go = () => { if (g !== gen || !el.isConnected) return; A.tick(); B.tick(); tickN++; i++; busy = i < n; draw(); if (i < n) setTimeout(go, vzReadMs(captionText())) }
     setTimeout(go, 300)
   }
   function reset(full) { gen++; busy = false; pred = false; ban = ''; if (full) { scn = 'stampede'; fixOn = null } init(); draw() }
@@ -317,5 +317,5 @@ VIZ['cache-stampede'] = function (el) {
   init(); draw()
   const run = () => { if (tickN < HOT_TICKS) doTick() }
   el.__vzAuto = null
-  vzAutoplay(el, new Array(HOT_TICKS).fill(0).map(() => ({ run, ms: 1700 })), { reset(){ reset(true) }, onStop(){ draw() } })
+  vzAutoplay(el, new Array(HOT_TICKS).fill(0).map(() => ({ run: () => { if (busy) return false; run() } })), { reset(){ reset(true) }, onStop(){ draw() }, where: () => Math.min(tickN, HOT_TICKS) })
 }

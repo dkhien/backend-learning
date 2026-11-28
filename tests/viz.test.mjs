@@ -93,41 +93,89 @@ test('viz/_common.js guidance helpers: steps strip, NEXT line, primary, shell, c
   const speed = fakeEl(); speed.attrs['data-speed'] = 'fast'
   const go = fakeEl(); go.attrs['data-vz'] = 'step'
   assert.equal(api.vzIsActionBtn(reset), false); assert.equal(api.vzIsActionBtn(speed), false); assert.equal(api.vzIsActionBtn(go), true)
-  for (const k of ['vz_see', 'vz_next', 'vz_start_here', 'vz_replay', 'vz_demo', 'vz_speed']) assert.ok(api.I18N_UI.en[k] && api.I18N_UI.vi[k], k)
+  for (const k of ['vz_see', 'vz_next', 'vz_start_here', 'vz_replay', 'vz_playing', 'vz_back', 'vz_nextbtn', 'vz_play_demo', 'vz_resume', 'vz_done', 'vz_speed']) assert.ok(api.I18N_UI.en[k] && api.I18N_UI.vi[k], k)
 })
 
-test('vzAutoplay: starts when visible, runs steps on a timer, stops on any click', () => {
-  const timers = []; let ioCb = null
+function demoHarness({ reduced = false } = {}) {
+  const timers = []
+  const row = fakeEl()
+  const btns = {}
+  for (const k of ['back', 'next', 'play', 'replay']) { btns[k] = fakeEl(); row.kids[`[data-demo="${k}"]`] = [btns[k]] }
+  row.kids['.vz-demo-pos'] = [fakeEl()]
+  let ioCb = null
   const stubs = {
-    console, document: { createElement: fakeEl },
-    setTimeout: fn => { timers.push(fn); return timers.length }, clearTimeout() {},
+    console, document: { createElement: () => row },
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length }, clearTimeout: () => { timers.length = 0 },
     IntersectionObserver: class { constructor(cb) { ioCb = cb } observe() {} disconnect() {} },
-    window: { matchMedia: () => ({ matches: false }) },
+    window: { matchMedia: () => ({ matches: reduced }) },
   }
-  const api = load(['i18n.js', 'viz/_common.js'], ['vzAutoplay'], stubs)
-  const el = fakeEl(); el.kids['.vz-next'] = [fakeEl()]; el.kids['.vz-caption-text'] = [fakeEl()]
-  const ran = []
-  const ctl = api.vzAutoplay(el, [{ run: () => ran.push(1), caption: 'one' }, { run: () => ran.push(2) }, { run: () => ran.push(3) }])
-  assert.equal(ctl.running(), false)
-  ioCb([{ isIntersecting: true }])
-  assert.equal(ctl.running(), true)
-  assert.ok(el.kids['.vz-next'][0].innerHTML.includes('demo'))
-  timers.shift()(); timers.shift()()
-  assert.deepEqual(ran, [1, 2]); assert.equal(el.kids['.vz-caption-text'][0].innerHTML, 'one')
-  el.listeners.click.forEach(f => f({ target: {} }))
-  assert.equal(ctl.running(), false)
-  const pending = timers.length; ioCb([{ isIntersecting: true }])
-  assert.equal(ctl.running(), false, 'starts only once on first view')
-  ctl.replay(); assert.equal(ctl.running(), true); assert.equal(ctl.index(), 0)
-  assert.ok(timers.length > pending)
+  const api = load(['i18n.js', 'viz/_common.js'], ['vzAutoplay', 'vzDwellMs', 'vzReadMs', 'vzWords', 'vzSchedule', 'I18N_UI'], stubs)
+  const el = fakeEl(); const cap = fakeEl(); el.kids['.vz-caption-text'] = [cap]; el.kids['.vz-demo'] = []
+  return { api, el, cap, row, btns, timers, io: () => ioCb }
+}
+const clickRow = (h, k) => h.row.listeners.click.forEach(f => f({ target: { closest: () => ({ getAttribute: () => k }) }, stopPropagation() {} }))
+
+test('dwell calculation: max(4000, 700 + 330 x words), tags ignored', () => {
+  const { api } = demoHarness()
+  assert.equal(api.vzWords('One <b>two</b>  three&nbsp;four'), 4)
+  assert.equal(api.vzDwellMs(''), 4000)
+  assert.equal(api.vzDwellMs('a b c d e'), 4000)
+  assert.equal(api.vzDwellMs(Array(20).fill('w').join(' ')), 700 + 330 * 20)
+  assert.equal(api.vzDwellMs('<b>' + Array(10).fill('w').join(' ') + '</b>'), 4000)
+  assert.equal(api.vzDwellMs(Array(11).fill('w').join(' ')), 700 + 330 * 11)
+  assert.ok(api.vzReadMs('hi') >= 2500)
+  const at = api.vzSchedule(['a b', Array(20).fill('w').join(' ')], 100)
+  assert.equal(at[0], 100); assert.equal(at[1], 100 + 2500)
 })
 
-test('vzAutoplay honours prefers-reduced-motion (no autoplay)', () => {
-  let observed = false
-  const api = load(['i18n.js', 'viz/_common.js'], ['vzAutoplay'], {
-    console, document: { createElement: fakeEl }, setTimeout: () => 0, clearTimeout() {},
-    IntersectionObserver: class { observe() { observed = true } disconnect() {} }, window: { matchMedia: () => ({ matches: true }) },
-  })
-  const ctl = api.vzAutoplay(fakeEl(), [{ run() {} }])
-  assert.equal(observed, false); assert.equal(ctl.running(), false)
+test('vzAutoplay never starts by itself: no timers, not running, even when it scrolls into view', () => {
+  const h = demoHarness()
+  const ran = []
+  const ctl = h.api.vzAutoplay(h.el, [{ run: () => ran.push(1) }, { run: () => ran.push(2) }], { reset() {} })
+  h.io() && h.io()([{ isIntersecting: true }])
+  assert.equal(ctl.running(), false); assert.equal(h.timers.length, 0); assert.deepEqual(ran, []); assert.equal(ctl.index(), 0)
+})
+
+test('vzAutoplay: Next steps manually, Play waits the dwell per step, any click pauses, end shows Done', () => {
+  const h = demoHarness()
+  const ran = []
+  const words = n => Array(n).fill('w').join(' ')
+  const steps = [0, 1, 2].map(i => ({ run: () => { ran.push(i); h.cap.innerHTML = words(i === 0 ? 3 : 20) } }))
+  const ctl = h.api.vzAutoplay(h.el, steps, { reset() {} })
+  clickRow(h, 'next'); assert.deepEqual(ran, [0]); assert.equal(ctl.index(), 1); assert.equal(h.timers.length, 0)
+  clickRow(h, 'play'); assert.equal(ctl.running(), true); assert.deepEqual(ran, [0, 1])
+  assert.equal(h.timers.length, 1); assert.equal(h.timers[0].ms, 700 + 330 * 20, 'dwell from the 20-word caption')
+  assert.ok(h.btns.play.textContent.includes('Pause'))
+  h.el.listeners.click.forEach(f => f({ type: 'click', target: { closest: () => null } }))   // click inside the viz
+  assert.equal(ctl.running(), false); assert.equal(h.timers.length, 0, 'pause clears the pending step')
+  assert.ok(h.btns.play.textContent.includes('Resume'))
+  clickRow(h, 'play'); assert.deepEqual(ran, [0, 1, 2]); assert.equal(ctl.running(), false, 'last step ends the demo')
+  assert.ok(h.btns.replay.textContent.includes('Done') && !('hidden' in h.btns.replay.attrs))
+  assert.ok('disabled' in h.btns.next.attrs)
+})
+
+test('vzAutoplay: Back = reset() then silent replay of steps 0..i-2', () => {
+  const h = demoHarness()
+  const log = []
+  const steps = [0, 1, 2, 3].map(i => ({ run: () => { log.push(['run', i, !!h.el.__vzSilent]) } }))
+  const ctl = h.api.vzAutoplay(h.el, steps, { reset: () => log.push(['reset', !!h.el.__vzSilent]) })
+  for (let k = 0; k < 3; k++) clickRow(h, 'next')
+  assert.equal(ctl.index(), 3); log.length = 0
+  clickRow(h, 'back')
+  assert.deepEqual(log, [['reset', true], ['run', 0, true], ['run', 1, true]])
+  assert.equal(ctl.index(), 2); assert.equal(!!h.el.__vzSilent, false)
+  clickRow(h, 'back'); clickRow(h, 'back'); assert.equal(ctl.index(), 0)
+  assert.ok('disabled' in h.btns.back.attrs)
+})
+
+test('vzAutoplay: a run that refuses (false) is not counted; reduced motion hides Play', () => {
+  const h = demoHarness()
+  let ok = false
+  const ctl = h.api.vzAutoplay(h.el, [{ run: () => (ok ? undefined : false) }], { reset() {} })
+  clickRow(h, 'next'); assert.equal(ctl.index(), 0)
+  ok = true; clickRow(h, 'next'); assert.equal(ctl.index(), 1)
+  const r = demoHarness({ reduced: true })
+  const c2 = r.api.vzAutoplay(r.el, [{ run() {} }], { reset() {} })
+  c2.play(); assert.equal(c2.running(), false); assert.equal(r.timers.length, 0)
+  assert.ok(!r.row.innerHTML.includes('data-demo="play"'))
 })

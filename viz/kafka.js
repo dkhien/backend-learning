@@ -215,7 +215,7 @@ function lane(x, y, o){
       s += `<g class="kfv-cell k-${c.k}${c.cls ? ' ' + c.cls : ''}${c.pop ? ' kfv-pop' : ''}"><rect x="${X}" y="${y}" width="${CW}" height="${CH}" rx="6"/>${tx(X + CW / 2, y + CH / 2 + 4, c.txt, '', 'middle')}</g>`
       c.pop = false
     } else s += `<rect class="kfv-slot" x="${X + 1}" y="${y + 1}" width="${CW - 2}" height="${CH - 2}" rx="6"/>`
-    if (o.ofs !== false) s += tx(X + CW / 2, y + CH + 12, i, 'kfv-ofs', 'middle')
+    if (o.ofs !== false && (o.ofsN == null || i < o.ofsN)) s += tx(X + CW / 2, y + CH + 12, i, 'kfv-ofs', 'middle')
   }
   for (const m of (o.marks || [])) {
     const X = cx0(x, lw) + m.at * PITCH - 3
@@ -239,7 +239,8 @@ function kfUI(el, o){
   const stage = q('.vz-stage')
   if (stage && stage.insertAdjacentHTML) stage.insertAdjacentHTML('afterend',
     `<div class="kfv-ban" hidden aria-live="polite"></div><div class="kfv-pred" hidden></div><div class="vz-controls"><span class="kfv-acts"></span><button class="viz-btn viz-btn-reset" data-vz="reset">${t('vz_reset')}</button></div>`)
-  const fast = vzReducedMotion()
+  const reduced = vzReducedMotion()
+  const quick = () => reduced || !!el.__vzSilent
   const U = {
     uid, el, q, gen: 0, busy: false, score: [0, 0], _next: '', ph: null, PH: {},
     draw(inner){ const m = q('.kfv-main'); if (m) m.innerHTML = `<svg class="kfv-svg" viewBox="0 0 ${o.w} ${o.h}" role="img" aria-label="${vzEsc(o.title)}">${defs(uid)}${inner}</svg>` },
@@ -297,15 +298,15 @@ function kfUI(el, o){
       b.classList.toggle('below', below)
       b.style.setProperty('--ax', Math.max(12, Math.min(bw - 12, mid - x)) + 'px')
     },
-    wait(ms){ const g = U.gen; return new Promise(res => setTimeout(() => { if (g === U.gen) res() }, fast ? 20 : ms)) },
+    wait(ms){ const g = U.gen; return new Promise(res => setTimeout(() => { if (g === U.gen) res() }, quick() ? 20 : ms)) },
     // A message token travels along pts (SVG user units) in the overlay; redraws never interrupt it.
     fly(pts, k, txt, ms){
       const g = U.gen
-      ms = ms || 600
+      ms = Math.max(ms || 700, 700)
       return new Promise(res => {
         const done = () => { if (g === U.gen) res() }
         const svg = q('.kfv-over')
-        if (fast || !svg || !svg.appendChild || !document.createElementNS) { setTimeout(done, 20); return }
+        if (quick() || !svg || !svg.appendChild || !document.createElementNS) { setTimeout(done, 20); return }
         const tok = document.createElementNS(NS, 'g')
         tok.setAttribute('class', 'kfv-tok k-' + k)
         tok.innerHTML = `<circle r="13"/><text y="4" text-anchor="middle">${txt}</text>`
@@ -346,13 +347,15 @@ function kfUI(el, o){
       })
     },
     verdict(kind, html){ U.banner(kind, html, U._you); U._you = '' },
-    fire(k){
-      if (U.busy || !o.on) return
+    // Returns a Promise (resolved when the action is finished) or false when refused.
+    fire(k, fromDemo){
+      if (U.busy || !o.on) return false
+      if (!fromDemo && U.ctl) U.ctl.notify(k)
       U.busy = true
       U.hideBub(); U.banner('')
       const a = q('.kfv-acts'); if (a) a.classList.add('busy')
       const g = U.gen
-      Promise.resolve().then(() => o.on(k)).catch(e => { console.error(e) }).then(() => {
+      return Promise.resolve().then(() => o.on(k)).catch(e => { console.error(e) }).then(() => {
         if (g !== U.gen) return
         U.busy = false
         const a2 = q('.kfv-acts'); if (a2) a2.classList.remove('busy')
@@ -367,10 +370,11 @@ function kfUI(el, o){
       U.score = [0, 0]; U.showScore()
       if (o.reset) o.reset()
     },
-    // Autoplay the happy path: list of [actionKey, ms].
+    // Guided demo of the happy path: list of action keys (manual Back/Next, opt-in Play; see vzAutoplay).
     auto(list){
-      vzAutoplay(el, list.map(([k, ms]) => ({ run: () => U.fire(k), ms })), {
-        reset: () => U.reset(),
+      U.ctl = vzAutoplay(el, list.map(k => ({ key: k, run: () => U.fire(k, true) })), {
+        sync: true, reset: () => U.reset(),
+        extraText: () => { const b = q('.kfv-bub'); return b && !b.hasAttribute('hidden') ? b.textContent : '' },
         onStop: () => { vzNext(el, U._next) },
       })
     },
@@ -441,7 +445,8 @@ kfI18n('kf1_', {
   goal: ['See why a log survives an outage that kills a direct call.', 'Xem vì sao log sống sót sự cố làm chết lời gọi trực tiếp.'],
   s0: ['Call directly', 'Gọi trực tiếp'], s1: ['Billing goes down', 'Billing chết'], s2: ['Add a log', 'Thêm log'], s3: ['Billing returns', 'Billing quay lại'], s4: ['Replay from 0', 'Replay từ 0'],
   b_send: ['Send payment', 'Gửi payment'], b_kill: ['Billing goes down', 'Cho billing chết'], b_log: ['Put a log between', 'Đặt log ở giữa'],
-  b_fill: ['Send 3 payments', 'Gửi 3 payment'], b_up: ['Bring billing back', 'Bật lại billing'], b_read: ['Billing reads', 'Billing đọc'],
+  b_m1: ['Send one payment', 'Gửi một payment'], b_off: ['Number it', 'Đánh số nó'], b_m23: ['Send 2 more', 'Gửi thêm 2'],
+  b_up: ['Bring billing back', 'Bật lại billing'], b_bm: ['Give billing a bookmark', 'Cho billing một bookmark'], b_read: ['Billing reads', 'Billing đọc'],
   b_brk: ['💥 Break it: fee bug, replay', '💥 Phá: lỗi phí, cần replay'],
   pay: ['Payments', 'Payments'], producer: ['producer', 'producer'], billing: ['Billing', 'Billing'],
   down: ['✕ DOWN', '✕ CHẾT'], ndone: ['✓ {n} done', '✓ xong {n}'], nfail: ['✕ {n} failed', '✕ lỗi {n}'],
@@ -451,8 +456,11 @@ kfI18n('kf1_', {
   c_kill: ['Billing crashed at 2am. Payments still has customers to charge.', 'Billing chết lúc 2 giờ sáng. Payments vẫn còn khách cần trừ tiền.'],
   c_fail: ['Billing is down, so the call <b>fails</b>. The payment must retry, or it is lost.', 'Billing chết nên lời gọi <b>thất bại</b>. Payment phải retry, không thì mất.'],
   c_log: ['A <b>log</b> now sits between them. Payments appends; nobody waits for billing.', 'Giờ có <b>log</b> ở giữa. Payments ghi nối vào; không ai chờ billing.'],
-  c_fill: ['Each message got an <b>offset</b>, its line number. Billing is down, yet nothing is lost.', 'Mỗi message có một <b>offset</b>, là số dòng. Billing chết mà không mất gì.'],
-  c_up: ['Billing is back. Its <b>bookmark</b> (committed offset) says: next read is offset 0.', 'Billing quay lại. <b>Bookmark</b> (committed offset) nói: đọc tiếp offset 0.'],
+  c_m1: ['A payment arrives and is <b>appended to the end</b> of the log. Billing is still down, so it just waits there.', 'Một payment đến và được <b>ghi nối vào cuối</b> log. Billing vẫn chết nên nó chỉ nằm chờ ở đó.'],
+  c_off: ['Each message in the log gets a position number, its <b>offset</b>. The first one is offset 0.', 'Mỗi message trong log có một số vị trí, gọi là <b>offset</b>. Message đầu tiên là offset 0.'],
+  c_m23: ['Two more arrive and take the next numbers: 1 and 2. An offset <b>never changes</b> and is never reused.', 'Hai message nữa đến và lấy số kế tiếp: 1 và 2. Offset <b>không bao giờ đổi</b> và không dùng lại.'],
+  c_up: ['Billing is back. Nothing was lost: all 3 payments are still in the log.', 'Billing quay lại. Không mất gì: cả 3 payment vẫn nằm trong log.'],
+  c_bm: ['Billing keeps a <b>bookmark</b>: the offset it will read next. It starts at 0.', 'Billing giữ một <b>bookmark</b>: offset sẽ đọc tiếp. Ban đầu là 0.'],
   c_read: ['Billing caught up. Messages <b>stay in the log</b>; only the bookmark moved.', 'Billing đã đọc kịp. Message <b>vẫn nằm trong log</b>; chỉ bookmark di chuyển.'],
   q: ['A fee bug: billing must re-read all 3 payments.', 'Lỗi tính phí: billing phải đọc lại cả 3 payment.'],
   o0: ['Replay works: the log kept them', 'Replay được: log vẫn giữ'], o1: ['They are gone: read means deleted', 'Mất rồi: đọc là xóa'],
@@ -471,8 +479,11 @@ VIZ['kafka-log'] = function(el){
     down: { s: 1, a: [['kill', t('kf1_b_kill'), 'p']] },
     down2: { s: 1, a: [['send2', t('kf1_b_send'), 'p']] },
     addlog: { s: 2, a: [['log', t('kf1_b_log'), 'p']] },
-    fill: { s: 2, a: [['fill', t('kf1_b_fill'), 'p']] },
+    m1: { s: 2, a: [['m1', t('kf1_b_m1'), 'p']] },
+    off: { s: 2, a: [['off', t('kf1_b_off'), 'p']] },
+    m23: { s: 2, a: [['m23', t('kf1_b_m23'), 'p']] },
     up: { s: 3, a: [['up', t('kf1_b_up'), 'p']] },
+    bm: { s: 3, a: [['bm', t('kf1_b_bm'), 'p']] },
     read: { s: 3, a: [['read', t('kf1_b_read'), 'p']] },
     brk: { s: 4, a: [['brk', t('kf1_b_brk'), 'px']] },
     done: { s: 5, a: [] },
@@ -491,7 +502,7 @@ VIZ['kafka-log'] = function(el){
       s += `<g class="${S.logPop ? 'kfv-pop' : ''}">` + topic(150, 40, 350, 106, t('kf1_logl'), 'log')
       const cells = S.cells.map((c, i) => c ? { k: 'N', txt: AMT[i], pop: c.pop } : null)
       S.cells.forEach(c => { if (c) c.pop = false })
-      s += lane(LX, LY, { n: 8, cells, label: '', lw: 34, t: 'offset', marks: S.up && S.bmShow ? [{ at: S.bm, g: 'c', txt: t('kf1_bm'), glow: S.bmGlow }] : [] }) + '</g>'
+      s += lane(LX, LY, { n: 8, cells, label: '', lw: 34, t: 'offset', ofsN: S.ofs ? S.n : 0, marks: S.up && S.bmShow ? [{ at: S.bm, g: 'c', txt: t('kf1_bm'), glow: S.bmGlow }] : [] }) + '</g>'
       S.logPop = false; S.bmGlow = false
     }
     s += cons(588, 100, 32, t('kf1_billing'), { cls: S.up ? '' : 'down', sub: S.up ? (S.done ? t('kf1_ndone', { n: S.done }) : '') : t('kf1_down'), subCls: S.up ? 'good' : 'bad', id: 'bill' })
@@ -503,7 +514,7 @@ VIZ['kafka-log'] = function(el){
     }
   }
   function init(){
-    S = { log: false, up: true, cells: Array(8).fill(null), n: 0, bm: 0, bmShow: false, done: 0, fail: 0, cmp: false, replayed: false }
+    S = { log: false, ofs: false, up: true, cells: Array(8).fill(null), n: 0, bm: 0, bmShow: false, done: 0, fail: 0, cmp: false, replayed: false }
     draw(); U.go('call'); U.cap(t('kf1_c_start'))
   }
   const P = [112, 100], B = [556, 100]
@@ -513,6 +524,7 @@ VIZ['kafka-log'] = function(el){
     for (let i = S.bm; i < S.n; i++) {
       await U.fly(fromCell(i), 'N', AMT[i], 520)
       S.bm = i + 1; S.done = Math.max(S.done, i + 1); S.bmGlow = true; draw()
+      await U.wait(700)
     }
   }
   async function act(k){
@@ -526,16 +538,25 @@ VIZ['kafka-log'] = function(el){
       await U.fly([[540, 100], [540, 100]], 'X', '✕', 350)
       S.fail++; S.done = 0; draw(); U.cap(t('kf1_c_fail')); U.go('addlog')
     } else if (k === 'log') {
-      S.log = true; S.logPop = true; draw(); U.cap(t('kf1_c_log')); U.go('fill')
+      S.log = true; S.logPop = true; draw(); U.cap(t('kf1_c_log')); U.go('m1')
       U.bubble('log')
-    } else if (k === 'fill') {
-      for (let i = 0; i < 3; i++) {
-        await U.fly(toCell(i), 'N', AMT[i], 500)
+    } else if (k === 'm1') {
+      await U.fly(toCell(0), 'N', AMT[0], 900)
+      S.cells[0] = { pop: true }; S.n = 1; draw(); U.cap(t('kf1_c_m1')); U.go('off')
+    } else if (k === 'off') {
+      S.ofs = true; draw(); U.glow('.kfv-ofs'); U.cap(t('kf1_c_off')); U.go('m23')
+      U.bubble('offset', el.querySelector('.kfv-main .kfv-ofs'))
+    } else if (k === 'm23') {
+      for (let i = 1; i < 3; i++) {
+        await U.fly(toCell(i), 'N', AMT[i], 800)
         S.cells[i] = { pop: true }; S.n = i + 1; draw()
+        await U.wait(600)
       }
-      U.cap(t('kf1_c_fill')); U.go('up'); U.bubble('offset')
+      U.glow('.kfv-ofs'); U.cap(t('kf1_c_m23')); U.go('up')
     } else if (k === 'up') {
-      S.up = true; S.bmShow = true; S.bmGlow = true; draw(); U.glow('[data-id="bill"]'); U.cap(t('kf1_c_up')); U.go('read')
+      S.up = true; draw(); U.glow('[data-id="bill"]'); U.cap(t('kf1_c_up')); U.go('bm')
+    } else if (k === 'bm') {
+      S.bmShow = true; S.bmGlow = true; draw(); U.cap(t('kf1_c_bm')); U.go('read')
       U.bubble('bookmark')
     } else if (k === 'read') {
       S.cmp = true; draw()
@@ -551,7 +572,7 @@ VIZ['kafka-log'] = function(el){
     }
   }
   init()
-  U.auto([['send', 1500], ['kill', 1300], ['send2', 1700], ['log', 1500], ['fill', 2300], ['up', 1500], ['read', 2300]])
+  U.auto(['send', 'kill', 'send2', 'log', 'm1', 'off', 'm23', 'up', 'bm', 'read'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -566,6 +587,8 @@ kfI18n('kf2_', {
   app: ['Orders', 'Orders'], producer: ['producer', 'producer'], topic: ['TOPIC · orders', 'TOPIC · orders'],
   order: ['READ ORDER', 'THỨ TỰ ĐỌC'], waiting: ['⏳ {n} waiting for 1 reader', '⏳ {n} message chờ 1 người đọc'], idle: ['idle', 'rảnh'],
   c_start: ['One topic with one lane, read by one consumer.', 'Một topic chỉ có một làn, một consumer đọc.'],
+  c_queue: ['6 messages arrive and line up in the one lane. One reader (C1) will take them one at a time.', '6 message đến và xếp hàng trong một làn. Một người đọc (C1) sẽ lấy từng cái một.'],
+  b_slow: ['Reader C1 reads', 'Reader C1 đọc'],
   c_burst: ['One lane, one reader: the rest wait in line. That lane is the <b>bottleneck</b>.', 'Một làn, một người đọc: số còn lại xếp hàng chờ. Làn đó là <b>nút thắt</b>.'],
   c_split: ['The topic now has 3 <b>partitions</b>: 3 lanes, each with its own reader.', 'Topic giờ có 3 <b>partition</b>: 3 làn, mỗi làn một người đọc.'],
   c_send: ['Messages spread across the lanes. 3 readers can now work <b>in parallel</b>.', 'Message rải đều ra các làn. 3 người đọc giờ làm <b>song song</b>.'],
@@ -581,6 +604,7 @@ VIZ['kafka-partitions'] = function(el){
     steps: ['kf2_s0', 'kf2_s1', 'kf2_s2', 'kf2_s3', 'kf2_s4'], on: act, reset: init })
   U.PH = {
     burst: { s: 0, a: [['burst', t('kf2_b_send'), 'p']] },
+    slow: { s: 0, a: [['slow', t('kf2_b_slow'), 'p']] },
     split: { s: 1, a: [['split', t('kf2_b_split'), 'p']] },
     send3: { s: 2, a: [['send3', t('kf2_b_send'), 'p']] },
     read3: { s: 3, a: [['read3', t('kf2_b_read'), 'p']] },
@@ -624,7 +648,9 @@ VIZ['kafka-partitions'] = function(el){
         await U.wait(160)
       }
       await Promise.all(fl)
-      await U.fly(toCons(0, 0), 'N', 'm1', 500)
+      U.cap(t('kf2_c_queue')); U.go('slow')
+    } else if (k === 'slow') {
+      await U.fly(toCons(0, 0), 'N', 'm1', 800)
       S.lanes[0][0].cls = 'read'; S.out.push({ txt: 'm1', p: 0, pop: true }); S.waiting = 5; draw()
       U.cap(t('kf2_c_burst')); U.go('split')
     } else if (k === 'split') {
@@ -657,7 +683,7 @@ VIZ['kafka-partitions'] = function(el){
     }
   }
   init()
-  U.auto([['burst', 2600], ['split', 1500], ['send3', 2400], ['read3', 2600]])
+  U.auto(['burst', 'slow', 'split', 'send3', 'read3'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -673,7 +699,9 @@ kfI18n('kf3_', {
   part: ['partitioner', 'partitioner'], formula: ['hash(key) % 3', 'hash(key) % 3'], nokey: ['no key → P{p}', 'không key → P{p}'],
   acct: ['account {k}', 'account {k}'], reads: ['Account {k} is read as:', 'Account {k} được đọc theo thứ tự:'],
   c_start: ['Each event carries a key: the account id. Colour = account.', 'Mỗi event mang một key: account id. Màu = account.'],
-  c_one: ['The <b>key</b> (account A) is hashed: hash(A) % 3 = 1, so A1 lands in P1.', '<b>Key</b> (account A) được hash: hash(A) % 3 = 1, nên A1 vào P1.'],
+  c_one: ['The <b>key</b> (account A) is hashed: hash(A) % 3 = 1. So A1 must go to lane P1.', '<b>Key</b> (account A) được hash: hash(A) % 3 = 1. Nên A1 phải vào làn P1.'],
+  c_route: ['A1 is appended to lane P1, the lane its key chose.', 'A1 được ghi nối vào làn P1, làn mà key đã chọn.'],
+  b_route: ['Send it to its lane', 'Gửi nó vào làn của nó'],
   c_more: ['Same key → same partition, every time. All of A’s events queue in P1, in order.', 'Cùng key → cùng partition, lần nào cũng vậy. Mọi event của A xếp trong P1, đúng thứ tự.'],
   c_read: ['One reader per lane reads A1, A2, A3 in sending order: <b>per-key order</b> holds.', 'Mỗi làn một người đọc, đọc A1, A2, A3 đúng thứ tự gửi: <b>thứ tự theo key</b> được giữ.'],
   q: ['Same 3 events for account A, now with no key.', 'Vẫn 3 event của account A, giờ không có key.'],
@@ -688,6 +716,7 @@ VIZ['kafka-keys'] = function(el){
     steps: ['kf3_s0', 'kf3_s1', 'kf3_s2', 'kf3_s3'], on: act, reset: init })
   U.PH = {
     one: { s: 0, a: [['one', t('kf3_b_one'), 'p']] },
+    route: { s: 0, a: [['route', t('kf3_b_route'), 'p']] },
     more: { s: 1, a: [['more', t('kf3_b_more'), 'p']] },
     read: { s: 2, a: [['read', t('kf3_b_read'), 'p']] },
     brk: { s: 3, a: [['brk', t('kf3_b_brk'), 'px']] },
@@ -742,8 +771,13 @@ VIZ['kafka-keys'] = function(el){
   }
   async function act(k){
     if (k === 'one') {
-      await send('A', 'A1', 1, true)
-      U.cap(t('kf3_c_one')); U.go('more'); U.bubble('key', el.querySelector('.kfv-main .kfv-lane .kfv-cell'))
+      await U.fly([P, PR], 'A', 'A1', 800)
+      S.pr = 'hash(A) % 3 = 1 → P1'; S.prGlow = true; draw()
+      U.cap(t('kf3_c_one')); U.go('route'); U.bubble('key', el.querySelector('.kfv-main .kfv-cell'))
+    } else if (k === 'route') {
+      await U.fly([PR, [254, 125], [280, cy(1)], cellC(LX, LYS[1], 0)], 'A', 'A1', 900)
+      S.lanes[1][0] = { k: 'A', txt: 'A1', pop: true }; draw()
+      U.cap(t('kf3_c_route')); U.go('more')
     } else if (k === 'more') {
       for (const [key, txt] of [['B', 'B1'], ['C', 'C1'], ['A', 'A2'], ['B', 'B2'], ['A', 'A3']]) await send(key, txt, LANE[key], false)
       U.cap(t('kf3_c_more')); U.go('read')
@@ -761,7 +795,7 @@ VIZ['kafka-keys'] = function(el){
     }
   }
   init()
-  U.auto([['one', 2300], ['more', 4600], ['read', 2600]])
+  U.auto(['one', 'route', 'more', 'read'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -786,6 +820,8 @@ kfI18n('kf4_', {
   c_readB: ['Analytics got the <b>same</b> 6 messages. Groups read independently; nothing is deleted.', 'Analytics nhận <b>đúng</b> 6 message đó. Các group đọc độc lập; không gì bị xóa.'],
   c_scale: ['<b>Rebalance</b>: lanes are dealt out again. In a group, each lane has exactly one consumer.', '<b>Rebalance</b>: chia lại làn. Trong một group, mỗi làn đúng một consumer.'],
   c_scale2: ['3 consumers, 3 lanes: one each. Analytics is untouched: still one consumer.', '3 consumer, 3 làn: mỗi người một làn. Analytics không bị ảnh hưởng: vẫn một consumer.'],
+  c_more: ['6 more messages arrive. Neither group has read them yet.', '6 message nữa đến. Chưa group nào đọc chúng.'],
+  b_more: ['Send 6 more', 'Gửi thêm 6'],
   c_lag: ['<b>Lag</b> = end − committed. Billing caught up; analytics is 6 behind.', '<b>Lag</b> = end − committed. Billing đã kịp; analytics chậm 6 message.'],
   q: ['Consumer A2 owns P1. Kill it: what happens to P1?', 'Consumer A2 giữ P1. Giết nó: P1 ra sao?'],
   o0: ['Its messages are lost', 'Message của nó bị mất'], o1: ['A survivor takes P1 over', 'Người còn lại nhận P1'], o2: ['P1 stops for good', 'P1 dừng luôn'],
@@ -807,7 +843,8 @@ VIZ['kafka-groups'] = function(el){
     readB: { s: 2, a: [['readB', t('kf4_b_readB'), 'p']] },
     scale: { s: 3, a: [['scale', t('kf4_b_scale'), 'p']] },
     scale2: { s: 3, a: [['scale2', t('kf4_b_scale2'), 'p']] },
-    lag: { s: 4, a: [['lag', t('kf4_b_lag'), 'p']] },
+    more: { s: 4, a: [['more', t('kf4_b_lag'), 'p']] },
+    lag: { s: 4, a: [['lag', t('kf4_b_readA'), 'p']] },
     brk: { s: 5, a: [['brk', t('kf4_b_brk'), 'px']] },
     free: { s: 5, a: () => [['add', t('kf4_b_add'), alive('A').length >= 5 ? 'd' : 'p'], ['rm', t('kf4_b_rm'), alive('A').length <= 1 ? 'd' : '']], n: () => t('kf4_n_free') },
   }
@@ -917,10 +954,12 @@ VIZ['kafka-groups'] = function(el){
       U.cap(t('kf4_c_scale')); U.go('scale2'); U.bubble('rebalance', el.querySelector('.kfv-main [data-id="gA"]'))
     } else if (k === 'scale2') {
       await rebalance('A', addA)
-      U.cap(t('kf4_c_scale2')); U.go('lag')
-    } else if (k === 'lag') {
+      U.cap(t('kf4_c_scale2')); U.go('more')
+    } else if (k === 'more') {
       await sendBatch([['A', 'A3'], ['B', 'B3'], ['C', 'C3'], ['A', 'A4'], ['B', 'B4'], ['C', 'C4']])
-      await readGroup('A', 380)
+      U.cap(t('kf4_c_more')); U.go('lag')
+    } else if (k === 'lag') {
+      await readGroup('A', 700)
       S.lagShown = true; draw()
       U.cap(t('kf4_c_lag')); U.go('brk'); U.bubble('lag', el.querySelector('.kfv-main .kfv-mark.g-b'))
     } else if (k === 'brk') {
@@ -943,7 +982,7 @@ VIZ['kafka-groups'] = function(el){
     }
   }
   init()
-  U.auto([['send', 1900], ['readA', 1900], ['addB', 1300], ['readB', 1900], ['scale', 1500], ['scale2', 1500], ['lag', 2600]])
+  U.auto(['send', 'readA', 'addB', 'readB', 'scale', 'scale2', 'more', 'lag'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -959,7 +998,9 @@ kfI18n('kf5_', {
   app: ['App', 'App'], producer: ['producer', 'producer'], writes: ['writes', 'ghi'], repl: ['replication', 'replication'],
   c_start: ['3 brokers (servers). Each holds the leader of one partition.', '3 broker (server). Mỗi broker giữ leader của một partition.'],
   c_copies: ['Each partition now has 3 copies: a <b>leader</b> (solid) and 2 <b>followers</b> (faded) on other brokers.', 'Mỗi partition giờ có 3 bản: một <b>leader</b> (đậm) và 2 <b>follower</b> (mờ) trên broker khác.'],
-  c_w0: ['Producers write only to the <b>leader</b>. Followers copy it, so 3 machines hold the message.', 'Producer chỉ ghi vào <b>leader</b>. Follower chép theo, nên 3 máy giữ message.'],
+  c_w0a: ['Producers write only to the <b>leader</b>. So far just one machine holds this message.', 'Producer chỉ ghi vào <b>leader</b>. Hiện mới một máy giữ message này.'],
+  c_w0: ['The followers copy it from the leader, so 3 machines now hold the message.', 'Follower chép từ leader, nên giờ 3 máy giữ message.'],
+  b_rep: ['Followers copy it', 'Follower chép theo'],
   c_w12: ['Each broker leads one partition, so writes are <b>spread</b> over all three machines.', 'Mỗi broker làm leader một partition, nên lệnh ghi được <b>chia đều</b> cho cả ba máy.'],
   q: ['Broker 1 held P0’s leader. Kill it: what happens to P0?', 'Broker 1 giữ leader của P0. Giết nó: P0 ra sao?'],
   o0: ['P0 is offline until Broker 1 returns', 'P0 ngừng cho tới khi Broker 1 quay lại'], o1: ['A follower becomes P0’s leader', 'Một follower lên làm leader của P0'],
@@ -974,6 +1015,7 @@ VIZ['kafka-brokers'] = function(el){
   U.PH = {
     copies: { s: 0, a: [['copies', t('kf5_b_copies'), 'p']] },
     w0: { s: 1, a: [['w0', t('kf5_b_w0'), 'p']] },
+    rep0: { s: 1, a: [['rep0', t('kf5_b_rep'), 'p']] },
     w12: { s: 2, a: [['w12', t('kf5_b_w12'), 'p']] },
     brk: { s: 3, a: [['brk', t('kf5_b_brk'), 'px']] },
     up: { s: 4, a: [['up', t('kf5_b_up'), 'p']] },
@@ -1008,21 +1050,28 @@ VIZ['kafka-brokers'] = function(el){
     S = { lead: [0, 1, 2], copies: false, dead: -1, cnt: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], pop: {} }
     draw(); U.go('copies'); U.cap(t('kf5_c_start'))
   }
-  async function write(p){
+  async function writeLeader(p){
     const L = S.lead[p], [lx, ly] = pillC(L, p)
-    await U.fly([[62, 125], [66, 56], [108, 26], [lx, 26], [lx, ly]], 'N', 'P' + p, 800)
+    await U.fly([[62, 125], [66, 56], [108, 26], [lx, 26], [lx, ly]], 'N', 'P' + p, 900)
     S.cnt[L][p]++; S.glow = L + '' + p; draw()
-    const fs = [0, 1, 2].filter(b => b !== L && b !== S.dead)
-    await Promise.all(fs.map(b => { const [fx, fy] = pillC(b, p); return U.fly([[lx, ly], [lx, 284], [fx, 284], [fx, fy]], 'N', 'P' + p, 700).then(() => { S.cnt[b][p]++; draw() }) }))
   }
+  async function replicate(p){
+    const L = S.lead[p], [lx, ly] = pillC(L, p)
+    const fs = [0, 1, 2].filter(b => b !== L && b !== S.dead)
+    await Promise.all(fs.map(b => { const [fx, fy] = pillC(b, p); return U.fly([[lx, ly], [lx, 284], [fx, 284], [fx, fy]], 'N', 'P' + p, 800).then(() => { S.cnt[b][p]++; draw() }) }))
+  }
+  async function write(p){ await writeLeader(p); await replicate(p) }
   async function act(k){
     if (k === 'copies') {
       S.copies = true
       for (let b = 0; b < 3; b++) for (let p = 0; p < 3; p++) if (S.lead[p] !== b) S.pop[b + '' + p] = true
       draw(); U.cap(t('kf5_c_copies')); U.go('w0'); U.bubble('follower', el.querySelector('.kfv-main .kfv-pill.fol'))
     } else if (k === 'w0') {
-      await write(0)
-      U.cap(t('kf5_c_w0')); U.go('w12'); U.bubble('leader', el.querySelector('.kfv-main .kfv-pill.lead'))
+      await writeLeader(0)
+      U.cap(t('kf5_c_w0a')); U.go('rep0'); U.bubble('leader', el.querySelector('.kfv-main .kfv-pill.lead'))
+    } else if (k === 'rep0') {
+      await replicate(0)
+      U.cap(t('kf5_c_w0')); U.go('w12')
     } else if (k === 'w12') {
       await Promise.all([write(1), U.wait(250).then(() => write(2))])
       U.cap(t('kf5_c_w12')); U.go('brk')
@@ -1043,7 +1092,7 @@ VIZ['kafka-brokers'] = function(el){
     }
   }
   init()
-  U.auto([['copies', 1700], ['w0', 2100], ['w12', 2400]])
+  U.auto(['copies', 'w0', 'rep0', 'w12'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -1060,7 +1109,10 @@ kfI18n('kf6_', {
   reads: ['reads 0–{n}', 'đọc 0–{n}'], readsnone: ['nothing yet', 'chưa đọc'], ack: ['✓ ack', '✓ ack'], acklost: ['✓ acked… but gone', '✓ đã ack… nhưng mất'],
   c_start: ['One partition stored 3 times: a leader and 2 followers on other brokers.', 'Một partition lưu 3 lần: một leader và 2 follower trên broker khác.'],
   c_send: ['The leader wrote offset 0. Followers don’t have it yet, so it is <b>not committed</b>.', 'Leader đã ghi offset 0. Follower chưa có, nên nó <b>chưa commit</b>.'],
+  c_copy1: ['The followers copy offset 0 from the leader. Now all 3 copies have it.', 'Các follower chép offset 0 từ leader. Giờ cả 3 bản đều có.'],
+  b_hw: ['Move the line, send the ack', 'Dịch vạch, gửi ack'], b_readl: ['Reader reads', 'Reader đọc'],
   c_copy: ['Every <b>in-sync replica</b> has it, so the <b>high watermark</b> moved. Only now the producer gets its ack.', 'Mọi <b>in-sync replica</b> đã có, nên <b>high watermark</b> dịch lên. Giờ producer mới nhận ack.'],
+  c_more1: ['Two more messages are written and copied. The line moves right after each.', 'Hai message nữa được ghi và chép. Vạch dịch phải sau mỗi cái.'],
   c_more: ['Readers only see offsets below the line, so never a message that could vanish.', 'Người đọc chỉ thấy offset dưới vạch, nên không bao giờ thấy message có thể biến mất.'],
   q1: ['With acks=1 the leader acks offset 3, then dies before copying.', 'Với acks=1, leader ack offset 3 rồi chết trước khi follower chép.'],
   o_safe: ['The message is safe', 'Message an toàn'], o_lost: ['It is lost, although acked', 'Mất, dù đã ack'],
@@ -1078,7 +1130,9 @@ VIZ['kafka-acks'] = function(el){
   U.PH = {
     send: { s: 0, a: [['send', t('kf6_b_send'), 'p']] },
     copy: { s: 1, a: [['copy', t('kf6_b_copy'), 'p']] },
+    hw: { s: 1, a: [['hw', t('kf6_b_hw'), 'p']] },
     more: { s: 2, a: [['more', t('kf6_b_more'), 'p']] },
+    readl: { s: 2, a: [['readl', t('kf6_b_readl'), 'p']] },
     brk1: { s: 3, a: [['brk1', t('kf6_b_brk1'), 'px']] },
     brk2: { s: 4, a: [['brk2', t('kf6_b_brk2'), 'px']] },
     done: { s: 5, a: [] },
@@ -1140,12 +1194,17 @@ VIZ['kafka-acks'] = function(el){
       U.cap(t('kf6_c_send')); U.go('copy')
     } else if (k === 'copy') {
       await copy(0)
+      U.cap(t('kf6_c_copy1')); U.go('hw')
+    } else if (k === 'hw') {
       S.hw = 1; S.hwGlow = true; draw()
+      await U.wait(700)
       await ackBack(false)
       U.cap(t('kf6_c_copy')); U.go('more'); U.bubble('hw')
     } else if (k === 'more') {
       S.ackMsg = ''
       for (const i of [1, 2]) { await sendTo(i); await copy(i); S.hw = i + 1; S.hwGlow = true; draw() }
+      U.cap(t('kf6_c_more1')); U.go('readl')
+    } else if (k === 'readl') {
       await readUpTo(3)
       U.cap(t('kf6_c_more')); U.go('brk1')
     } else if (k === 'brk1') {
@@ -1173,7 +1232,7 @@ VIZ['kafka-acks'] = function(el){
     }
   }
   init()
-  U.auto([['send', 1500], ['copy', 2300], ['more', 4400]])
+  U.auto(['send', 'copy', 'hw', 'more', 'readl'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -1183,7 +1242,7 @@ kfI18n('kf7_', {
   title: ['Kafka 7 · Commits & failures', 'Kafka 7 · Commit & sự cố'],
   goal: ['See where a crash causes duplicates, losses or a stuck partition.', 'Xem cú sập ở đâu gây trùng, mất, hoặc kẹt partition.'],
   s0: ['Process, then commit', 'Xử lý rồi commit'], s1: ['Crash before commit', 'Sập trước commit'], s2: ['Commit too early', 'Commit quá sớm'], s3: ['Poison message', 'Poison message'], s4: ['Park it in a DLT', 'Đưa vào DLT'],
-  b_p0: ['Read, process, commit', 'Đọc, xử lý, commit'], b_b1: ['💥 Crash before commit', '💥 Sập trước khi commit'], b_b2: ['💥 Auto-commit, then crash', '💥 Auto-commit rồi sập'],
+  b_p0: ['Read and process m0', 'Đọc và xử lý m0'], b_commit: ['Commit', 'Commit'], b_b1: ['💥 Crash before commit', '💥 Sập trước khi commit'], b_b2: ['💥 Auto-commit, then crash', '💥 Auto-commit rồi sập'],
   b_poison: ['💥 Send a broken message', '💥 Gửi message hỏng'], b_dlq: ['Park it in the DLT', 'Đưa nó vào DLT'],
   part: ['PARTITION · payments', 'PARTITION · payments'], committed: ['committed', 'committed'], consumer: ['Consumer', 'Consumer'],
   db: ['CHARGES (DB)', 'CHARGES (DB)'], dlt: ['DEAD-LETTER TOPIC · payments.DLT', 'DEAD-LETTER TOPIC · payments.DLT'],
@@ -1191,6 +1250,7 @@ kfI18n('kf7_', {
   st_auto: ['auto-commit!', 'auto-commit!'], st_retry: ['✕ retry {i}/3', '✕ retry {i}/3'], st_ok: ['idle', 'rảnh'], blocked: ['⛔ partition blocked behind m3', '⛔ partition kẹt sau m3'],
   r_ok: ['{m} charged ✓', '{m} đã trừ ✓'], r_dup: ['{m} charged ×2', '{m} bị trừ ×2'], r_miss: ['{m} never charged', '{m} chưa bao giờ trừ'],
   c_start: ['A consumer charges a card for each payment message.', 'Một consumer trừ tiền thẻ cho mỗi message payment.'],
+  c_p0a: ['The consumer reads m0 and does the work: the card is charged. The bookmark has not moved yet.', 'Consumer đọc m0 và làm việc: thẻ bị trừ tiền. Bookmark chưa di chuyển.'],
   c_p0: ['Process first, then <b>commit</b>: the bookmark now says the next read is offset 1.', 'Xử lý trước, rồi <b>commit</b>: bookmark giờ nói lần đọc tới là offset 1.'],
   q1: ['m1 gets charged, then the consumer crashes before it commits.', 'm1 đã bị trừ tiền, rồi consumer sập trước khi commit.'],
   o_skip: ['m1 is skipped', 'm1 bị bỏ qua'], o_dup: ['m1 is charged twice', 'm1 bị trừ hai lần'], o_fine: ['All fine', 'Không sao'],
@@ -1210,6 +1270,7 @@ VIZ['kafka-commit'] = function(el){
     steps: ['kf7_s0', 'kf7_s1', 'kf7_s2', 'kf7_s3', 'kf7_s4'], on: act, reset: init })
   U.PH = {
     p0: { s: 0, a: [['p0', t('kf7_b_p0'), 'p']] },
+    commit: { s: 0, a: [['commit', t('kf7_b_commit'), 'p']] },
     b1: { s: 1, a: [['b1', t('kf7_b_b1'), 'px']] },
     b2: { s: 2, a: [['b2', t('kf7_b_b2'), 'px']] },
     poison: { s: 3, a: [['poison', t('kf7_b_poison'), 'px']] },
@@ -1257,7 +1318,10 @@ VIZ['kafka-commit'] = function(el){
     if (k === 'p0') {
       await read(0); status(t('kf7_st_proc', { m: 'm0' }))
       await U.wait(350); await charge('m0'); row(t('kf7_r_ok', { m: 'm0' }), 'ok')
-      await U.wait(250); S.bm = 1; S.bmGlow = true; status(t('kf7_st_ok'))
+      await U.wait(250); status(t('kf7_st_ok'))
+      U.cap(t('kf7_c_p0a')); U.go('commit')
+    } else if (k === 'commit') {
+      S.bm = 1; S.bmGlow = true; draw()
       U.cap(t('kf7_c_p0')); U.go('b1'); U.bubble('commit')
     } else if (k === 'b1') {
       await U.ask(t('kf7_q1'), [t('kf7_o_skip'), t('kf7_o_dup'), t('kf7_o_fine')], 1)
@@ -1300,7 +1364,7 @@ VIZ['kafka-commit'] = function(el){
     }
   }
   init()
-  U.auto([['p0', 2600]])
+  U.auto(['p0', 'commit'])
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -1394,7 +1458,7 @@ VIZ['kafka-journey'] = function(el){
     ['part', () => U.fly([[106, 158], [178, 158]], 'A', 'A', 500)],
     ['leader', () => U.fly([[178, 158], [228, 150], [250, 110], [270, 69], L0], 'A', 'A', 650)],
     ['follow', () => Promise.all([U.fly([L0, [494, 76], [521, 122], [497, 170], L1], 'A', 'A', 750), U.fly([L0, [494, 76], [534, 176], [497, 274], L2], 'A', 'A', 850)])],
-    ['hw', () => U.wait(450)],
+    ['hw', () => U.wait(900)],
     ['ack', () => U.fly([[262, 34], [170, 14], [90, 46], [61, 124]], 'ok', '✓', 700)],
     ['cons', () => U.fly([L0, [494, 64], [560, 100], [612, 120]], 'A', 'A', 650)],
     ['proc', () => U.fly([[612, 120], [698, 120]], 'A', 'A', 450)],
@@ -1421,7 +1485,7 @@ VIZ['kafka-journey'] = function(el){
     }
   }
   init()
-  U.auto(STATIONS.map(() => ['go', 1350]))
+  U.auto(STATIONS.map(() => 'go'))
 }
 
 })()

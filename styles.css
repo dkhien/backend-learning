@@ -815,6 +815,12 @@ details.setup-block[open]>summary{margin-bottom:.5rem}
 .vz-expect>summary{cursor:pointer;font-weight:600;display:inline-block;min-height:26px;line-height:26px}
 .vz-expect[open]{padding:.35rem .7rem;border-left:3px solid var(--border2);background:var(--bg3);border-radius:6px;color:var(--text)}
 .vz-next{display:flex;align-items:baseline;gap:6px;font-size:14px;font-weight:600;line-height:1.5;margin:0 0 .6rem;padding:.5rem .8rem;border-radius:var(--radius);background:var(--accent-bg);border:1.5px solid var(--accent-lt);color:var(--text)}
+.vz-demo{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 .6rem;font-size:13px}
+.vz-demo-btn{font:inherit;font-weight:600;font-size:13px;padding:.3rem .7rem;border-radius:var(--radius);border:1.5px solid var(--border2);background:var(--bg);color:var(--text);cursor:pointer}
+.vz-demo-btn:hover:not([disabled]){border-color:var(--accent);color:var(--accent)}
+.vz-demo-btn[disabled]{opacity:.4;cursor:default}
+.vz-demo-btn.on{background:var(--accent-bg);border-color:var(--accent)}
+.vz-demo-pos{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
 .vz-next-label{font-weight:800;color:var(--accent);text-transform:uppercase;font-size:11.5px;letter-spacing:.06em;flex-shrink:0}
 .vz-steps{margin:0 0 .6rem}
 .vz-steps-list{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:6px}

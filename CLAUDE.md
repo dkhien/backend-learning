@@ -281,17 +281,25 @@ grep -n 'id: "db-w3"' data/01_db.js
   - `vzPrimary(el, buttonOrSelector)` — marks the one recommended button (`.vz-primary`,
     pulses) and clears the previous one.
   - `vzFlash(elementOrSelector, root?)` — brief highlight on what just changed.
-  - `vzAutoplay(el, steps, opts)` — `steps = [{run(), caption?, ms?}]`,
-    `opts = {ms=1700, delay=600, reset(), onStop(i, finished), next, replay=true}`;
-    plays once when the viz first scrolls into view, stops instantly on any
-    click/tap/key inside `el`, pauses off-screen, ends when `el` is disconnected,
-    skips autoplay under `prefers-reduced-motion`, adds a hidden "↺ Watch again"
-    button to `.vz-controls`. Returns `{start, stop, replay, running, index}`.
+  - `vzAutoplay(el, steps, opts)` — guided demo, MANUAL FIRST: nothing ever starts on
+    mount or scroll. `steps = [{run(), caption?, key?}]` (`run` may return a Promise;
+    `false` = refused, not counted); `opts = {reset() (required), onStop(i, finished),
+    where() (step index from viz state), sync (viz calls `ctl.notify(key)`), extraText()}`.
+    Adds a `.vz-demo` row: ◀ Back · Next ▸ · ▶ Play demo (becomes ⏸ Pause) and a
+    "Done · ↺ Watch again" button. Back = `reset()` + silent replay (`el.__vzSilent`;
+    animations must shorten when it is set). Play auto-advances only after being
+    pressed, dwell per step `vzDwellMs(caption)` = max(4000, 700 + 330 ms × words);
+    any click/key in the viz, scrolling away or Pause stops it; no Play under
+    `prefers-reduced-motion`. Returns `{play, pause, next, back, replay, running, index,
+    setIndex, notify, diverge}`.
+  - `vzReadMs(text)` / `vzSchedule(captions, first)` / `vzPace(el, fn)` — for a run the
+    learner started that swaps captions by itself: wait max(2500, 500 + 280 ms × words)
+    per caption (never fixed 1 s timers). Token travel ≥ 700 ms; taught state holds ≥ 1.2 s.
   - `vzGuide(el)` — called by the renderer after EVERY mount (new and legacy viz):
     pulses the first primary action (`.vz-primary`, else first enabled
     `[data-vz=step]`, `[data-vz=play]`, `.viz-btn`, button — never reset/speed) and
-    shows a "👆 Start here" bubble until the first click inside the viz (waits for an
-    autoplay demo to finish).
+    shows a "👆 Start here" bubble until the first click inside the viz (waits while a
+    Play demo is running).
 - **Legacy diagrams** (`interactive_visuals.js`) are still registered through the
   hard-coded `vizMap` / `multiViz` objects in `renderer.js` `buildContent()` and the
   week's `diagram: { type }` field. Leave them as they are unless converting one.

@@ -397,7 +397,7 @@ VIZ['isolation-timeline'] = function (el) {
     const tick = () => {
       if (g !== gen || !el.isConnected) return
       cur++; busy = cur < last(); render()
-      if (cur < last()) setTimeout(tick, 1100)
+      if (cur < last()) setTimeout(tick, vzReadMs(model.steps[cur].cap))
       else { busy = false; render() }
     }
     setTimeout(tick, 300)
@@ -436,5 +436,5 @@ VIZ['isolation-timeline'] = function (el) {
 
   rebuild()
   const run = () => { cur = Math.min(cur + 1, last()); render() }
-  auto = vzAutoplay(el, model.steps.map(() => ({ run, ms: 1500 })), { reset(){ scn = 'nonrep'; lvl = 'rc'; fix = 'none'; rebuild() }, onStop(){ render() } })
+  auto = vzAutoplay(el, model.steps.map(() => ({ run: () => { if (busy) return false; run() } })), { reset(){ scn = 'nonrep'; lvl = 'rc'; fix = 'none'; rebuild() }, onStop(){ render() }, where: () => cur + 1 })
 }

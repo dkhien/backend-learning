@@ -68,7 +68,7 @@ const CSS = `<style>
 .vzk-st .vzk-k{font-weight:800}
 .vzk-st .bad{color:var(--red);font-weight:700}
 .vzk-res{font-weight:700;font-size:12px;margin-top:2px}
-.vzk-tok{position:absolute;left:6px;top:0;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--bg2);font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;transition:top .6s ease,opacity .3s;opacity:0;box-shadow:0 0 0 4px var(--accent-lt)}
+.vzk-tok{position:absolute;left:6px;top:0;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--bg2);font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;transition:top .8s ease,opacity .3s;opacity:0;box-shadow:0 0 0 4px var(--accent-lt)}
 .vzk-tok.fail{background:var(--red);box-shadow:0 0 0 4px var(--red-lt)}
 .vzk-gt{display:flex;flex-direction:column;gap:6px;align-items:stretch}
 .vzk-gb{flex:1;min-width:0}
@@ -214,12 +214,12 @@ VIZ['k8s-cluster'] = function(el){
       let have = owned(r)
       while (have.length < r.desired) {
         const p = mkPod(r.id, 'Starting'); have = owned(r)
-        after(900, () => { if (p.phase === 'Starting') { p.phase = 'Running'; draw(); settle() } })
+        after(1300, () => { if (p.phase === 'Starting') { p.phase = 'Running'; draw(); settle() } })
       }
       while (have.length > r.desired) { const v = have.pop(); v.phase = 'Terminating'; kill(v) }
     })
   }
-  function kill(p){ after(750, () => { S.pods = S.pods.filter(x => x !== p); draw(); settle() }) }
+  function kill(p){ after(1200, () => { S.pods = S.pods.filter(x => x !== p); draw(); settle() }) }
   const endpoints = () => S.pods.filter(p => p.label === 'web' && p.phase === 'Running')
   const quiet = () => !S.rolling && !S.pods.some(p => p.phase !== 'Running')
 
@@ -266,7 +266,7 @@ VIZ['k8s-cluster'] = function(el){
       const roll = () => {
         if (n >= 3) { S.rolling = false; draw(); settle(); return }
         nr.desired++; reconcile(); draw()
-        after(1000, () => { old.desired--; reconcile(); draw(); n++; after(750, roll) })
+        after(1500, () => { old.desired--; reconcile(); draw(); n++; after(1300, roll) })
       }
       after(500, roll)
     },
@@ -371,9 +371,9 @@ VIZ['k8s-cluster'] = function(el){
     if (tm) bubble(el, tm, termHTML('kc', tm.getAttribute('data-term'))); else hideBubble(el)
   })
   fresh(); draw()
-  const steps = [0, 1, 2, 3, 4].map(i => ({ run(){ act.next(); draw() }, ms: 2000 }))
-  steps.push({ run(){ act.send(); draw() }, ms: 1500 })
-  auto = vzAutoplay(el, steps, { reset(){ fresh(); draw() }, onStop(){ guide() } })
+  const steps = [0, 1, 2, 3, 4].map(i => ({ run(){ if (S.busy) return false; act.next(); draw() } }))
+  steps.push({ run(){ if (S.busy) return false; act.send(); draw() } })
+  auto = vzAutoplay(el, steps, { reset(){ fresh(); draw() }, onStop(){ guide() }, where: () => S.sent ? 6 : S.step })
 }
 
 // =====================================================================
@@ -539,7 +539,7 @@ VIZ['k8s-request'] = function(el){
     if (tm) bubble(el, tm, termHTML('kr', tm.getAttribute('data-term'))); else hideBubble(el)
   })
   fresh(); draw()
-  auto = vzAutoplay(el, [0, 1, 2, 3].map(i => ({ run(){ go(i); draw() }, ms: 1900 })), { reset(){ fresh(); draw() }, onStop(){ guide() } })
+  auto = vzAutoplay(el, [0, 1, 2, 3].map(i => ({ run(){ if (S.busy) return false; go(i); draw() } })), { reset(){ fresh(); draw() }, onStop(){ guide() }, where: () => S.hop + 1 })
 }
 
 // =====================================================================
@@ -604,9 +604,9 @@ VIZ['k8s-gitops'] = function(el){
       if (bad) S.live.pods.push({ img: h, st: 'ImagePullBackOff' })   // surge Pod: old ones stay until it is Ready
       else S.live.pods[i] = { img: h, st: 'Running' }
       i++
-      draw(); after(400, stepf)
+      draw(); after(1300, stepf)
     }
-    after(350, stepf)
+    after(1000, stepf)
   }
   const act = {
     commit(){ addCommit('v2', 'image v2'); S.sub = 1; S.cap = t('kg_c1'); S.arrow = 'ga1'; S.flash = '[data-k="git"]'; S.intro = 'OutOfSync' },
@@ -690,7 +690,8 @@ VIZ['k8s-gitops'] = function(el){
   })
   fresh(); draw()
   const seq = ['commit', 'sync', 'drift', 'heal', 'revert', 'sync']
-  auto = vzAutoplay(el, seq.map(a => ({ run(){ if (!S.busy) { act[a](); draw() } }, ms: 1950 })), { reset(){ fresh(); draw() }, onStop(){ guide() } })
+  const idle = () => new Promise(res => { const f = () => (!S.busy || !el.isConnected) ? res() : setTimeout(f, 200); f() })
+  auto = vzAutoplay(el, seq.map(a => ({ run(){ if (S.busy) return false; act[a](); draw(); return idle().then(draw) } })), { reset(){ fresh(); draw() }, onStop(){ guide() } })
 }
 
 })()
