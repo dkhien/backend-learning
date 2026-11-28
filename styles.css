@@ -660,3 +660,42 @@ p code,li code{background:transparent;border:1px solid var(--border2);border-rad
   border-color:rgba(180,80,100,.25);background:rgba(200,48,90,.08);color:var(--accent);
 }
 [data-theme="pink"] .sb-download-btn:hover{background:rgba(200,48,90,.15)}
+
+/* ── Language switch + fallback badge ── */
+.lang-btns{display:flex;gap:6px}
+.lang-btn{flex:1;padding:5px 0;font-size:11px;font-weight:700;border-radius:6px;cursor:pointer;text-align:center;border:1.5px solid transparent;background:#2a3448;color:#90a8c8;border-color:#3a4a60;transition:all .15s}
+.lang-btn:hover,.lang-btn.active{background:#1a5fb4;color:#fff;border-color:#1a5fb4}
+[data-theme="dark"] .lang-btn{background:#090e18;color:#5a80c8;border-color:#1a2540}
+[data-theme="dark"] .lang-btn:hover,[data-theme="dark"] .lang-btn.active{background:#6ea8f8;color:#0a1020;border-color:#6ea8f8}
+[data-theme="pink"] .lang-btn{background:#fdeef5;color:#b03060;border-color:#f0a8c0}
+[data-theme="pink"] .lang-btn:hover,[data-theme="pink"] .lang-btn.active{background:linear-gradient(135deg,#e8508a,#d4607a);color:#fff;border-color:#c84070}
+.tag-en{background:var(--bg3);color:var(--muted);font-size:10px;padding:1px 6px;margin-left:4px}
+
+/* ── Learning ladder ── */
+.ladder{border-left:4px solid var(--accent);background:var(--bg2);border-radius:var(--radius);padding:.9rem 1.1rem;margin:1.25rem 0;font-size:14px;line-height:1.68}
+.ladder-label{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:.35rem}
+.ladder p{margin:0 0 .4rem;font-size:14px}
+.ladder p:last-child{margin:0}
+.ladder.story{border-color:var(--red)}
+.ladder.intuition{border-color:var(--teal)}
+.ladder .breaks{margin-top:.6rem;padding-top:.6rem;border-top:1px dashed var(--border2);color:var(--muted)}
+.terms-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:.6rem;margin:.75rem 0 1.25rem}
+.term-card{background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:.65rem .85rem;font-size:13px;line-height:1.55}
+.term-card strong{display:block;font-size:14px;margin-bottom:.15rem}
+.term-card em{color:var(--muted)}
+.term{border-bottom:1px dotted var(--accent);cursor:help;position:relative}
+.term:hover::after{content:attr(data-def);position:absolute;left:0;top:100%;z-index:20;width:260px;padding:.5rem .65rem;background:var(--text);color:var(--bg);border-radius:6px;font-size:12px;line-height:1.5;font-style:normal;font-weight:400}
+.predict-box{border:1.5px dashed var(--amber);background:var(--amber-bg);border-radius:var(--radius);padding:.7rem .9rem;margin:.6rem 0;font-size:13.5px}
+.predict-box .ladder-label{color:var(--amber)}
+.qa-list{margin:.5rem 0 1.25rem}
+.viz-slot{margin:1.25rem 0}
+
+/* ── Flashcards ── */
+.fc{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg2);padding:1rem 1.2rem;margin:.75rem 0}
+.fc-q{font-size:16px;font-weight:600;margin:.4rem 0 .8rem}
+.fc-a{font-size:14px;line-height:1.65;padding:.7rem .9rem;background:var(--bg);border-radius:var(--radius);margin-bottom:.8rem}
+.fc-row{display:flex;gap:8px}
+.fc-btn{padding:6px 14px;border-radius:6px;border:1.5px solid var(--border2);background:var(--bg);color:var(--text);font-size:13px;font-weight:600;cursor:pointer}
+.fc-btn:hover{border-color:var(--accent)}
+.fc-btn.good{border-color:var(--green);color:var(--green)}
+.fc-btn.bad{border-color:var(--red);color:var(--red)}

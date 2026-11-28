@@ -23,7 +23,7 @@ function check(label, code) {
 
 // ── Import module data files ─────────────────────────────────────
 const moduleFiles = readdirSync(join(HERE, 'data'))
-  .filter(f => f.endsWith('.js'))
+  .filter(f => /^\d{2}_.+\.js$/.test(f))
   .sort();
 
 if (!moduleFiles.length) { console.error('❌ No files found in data/'); process.exit(1); }
@@ -33,34 +33,72 @@ const modules = await Promise.all(
   moduleFiles.map(f => import(`./data/${f}`).then(m => m.default))
 );
 
-// ── Assemble PLAN ────────────────────────────────────────────────
-const PLAN = {
-  meta: {
-    title: "Backend Engineer Learning Plan",
-    subtitle: "16 weeks · Java / Spring Boot · Banking platforms",
-    context: "A hands-on learning plan for backend engineers working with Java, Spring Boot, and cloud-native banking platforms. Covers database internals, JVM performance, Spring internals, Kubernetes, networking, and system design."
-  },
-  quality_refs: [
+const PLAN_CONTEXT = "A hands-on learning plan for backend engineers working with Java, Spring Boot, and cloud-native banking platforms. Covers database internals, JVM performance, Spring internals, Kubernetes, networking, and system design.";
+const QUALITY_REFS = [
     { name: "roadmap.sh/backend",                   note: "Plan covers 90%+ of the backend roadmap core topics in the right priority order" },
     { name: "DDIA by Kleppmann",                    note: "7 chapters integrated — DB internals, transactions, partitioning, distributed systems" },
     { name: "High Performance Browser Networking",  note: "TCP, TLS, HTTP chapters map directly to Weeks 11–12" },
     { name: "Use the Index, Luke (Winand)",          note: "Weeks 1–3 implement this book's curriculum as hands-on labs" },
     { name: "Java Performance (Scott Oaks)",         note: "JVM/GC tuning in Weeks 5–6 follows this book's methodology" },
     { name: "ByteByteGo System Design",             note: "System design week aligns with ByteByteGo foundational topics" }
-  ],
-  modules
+  ];
+
+// ── Assemble PLAN ────────────────────────────────────────────────
+const totalWeeks = modules.filter(m => Array.isArray(m.weeks)).flatMap(m => m.weeks).length;
+
+const interviewPath = join(HERE, 'data', 'interview.js');
+const interview = existsSync(interviewPath) ? (await import('./data/interview.js')).default : undefined;
+
+const PLAN = {
+  meta: {
+    title: "Backend Engineer Learning Plan",
+    subtitle: `${totalWeeks} weeks · Java / Spring Boot · Banking platforms`,
+    context: PLAN_CONTEXT,
+  },
+  quality_refs: QUALITY_REFS,
+  modules,
+  ...(interview ? { interview } : {})
 };
 
-const combined = `const PLAN = ${JSON.stringify(PLAN)};`;
+// ── Vietnamese overlays (data/vi) ────────────────────────────────
+const OVERLAYS = { modules: {} };
+const viDir = join(HERE, 'data', 'vi');
+if (existsSync(viDir)) {
+  for (const f of readdirSync(viDir).filter(f => f.endsWith('.js')).sort()) {
+    const ov = (await import(`./data/vi/${f}`)).default;
+    if (ov === undefined || ov === null) { console.error(`❌ data/vi/${f} must export default`); process.exit(1); }
+    if (f === '_meta.js') { if (ov.meta) OVERLAYS.meta = ov.meta; if (ov.quality_refs) OVERLAYS.quality_refs = ov.quality_refs; }
+    else if (f === '_interview.js') OVERLAYS.interview = ov;
+    else if (f.startsWith('_')) continue;
+    else {
+      if (OVERLAYS.modules[ov.id]) console.warn(`⚠ i18n: duplicate module id "${ov.id}" in data/vi/${f}`);
+      OVERLAYS.modules[ov.id] = ov;
+    }
+  }
+}
+const i18nSrc = read('i18n.js');
+const { i18nValidate } = new Function(`${i18nSrc}\nreturn { i18nValidate }`)();
+const warnings = i18nValidate(PLAN, OVERLAYS);
+warnings.forEach(w => console.warn('⚠ i18n: ' + w));
+console.log(`✓ vi overlays: ${Object.keys(OVERLAYS.modules).length} module(s), ${warnings.length} warning(s)`);
+
+const safeJson = o => JSON.stringify(o).replace(/</g, '\\u003c');
+const combined = `const PLAN = ${safeJson(PLAN)};\nconst PLAN_VI = ${safeJson(OVERLAYS)};`;
 console.log('✓ all module data files');
 
-// ── Validate hand-written scripts ────────────────────────────────
+// ── Validate and gather hand-written scripts ─────────────────────
 const renderer = read('renderer.js');
-const viz      = read('interactive_visuals.js');
+const baseViz  = read('interactive_visuals.js');
 const css      = read('styles.css');
+const cardsSrc = existsSync(join(HERE, 'cards.js')) ? read('cards.js') : '';
+const vizDir = join(HERE, 'viz');
+const vizFiles = existsSync(vizDir) ? readdirSync(vizDir).filter(f => f.endsWith('.js')).sort() : [];
+const viz = [baseViz, ...vizFiles.map(f => read(`viz/${f}`))].join('\n');
 
+check('i18n.js', i18nSrc);
+if (cardsSrc) check('cards.js', cardsSrc);
 check('renderer.js', renderer);
-check('interactive_visuals.js', viz);
+check('interactive_visuals.js + viz/*.js', viz);
 
 // ── Embed starter zip ────────────────────────────────────────────
 const zipPath = join(HERE, 'banking-app-starter.zip');
@@ -99,12 +137,12 @@ const html = `<!DOCTYPE html>
   <nav class="sidebar">
     <div class="sb-logo">
       <div class="sb-logo-title">Backend Engineer Plan</div>
-      <div class="sb-logo-sub">16 weeks · Java / Spring Boot</div>
+      <div class="sb-logo-sub" id="sb-logo-sub">${totalWeeks} weeks · Java / Spring Boot</div>
       <div class="sb-progress" id="sb-progress">Loading…</div>
     </div>
     <div style="padding:.4rem 0 0">
       <a class="sb-item" href="#overview">
-        <span class="sb-dot" style="background:var(--sb-muted)"></span>Overview
+        <span class="sb-dot" style="background:var(--sb-muted)"></span><span id="sb-overview-label">Overview</span>
       </a>
     </div>
     <div style="padding:.4rem 1.25rem .25rem">
@@ -125,6 +163,8 @@ const html = `<!DOCTYPE html>
 <script>
 ${dlJs}
 ${combined}
+${i18nSrc}
+${cardsSrc}
 ${viz}
 ${renderer}
 </script>

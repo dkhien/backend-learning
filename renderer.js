@@ -1,5 +1,18 @@
 // ── Helpers ──────────────────────────────────────────────────
-function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }
+// ── Language state ───────────────────────────────────────────
+let PLAN_ACTIVE = PLAN
+function PLAN_ACTIVE_GET(){ return PLAN_ACTIVE }   // test hook
+function applyLang(lang){
+  i18nSetLang(lang)
+  PLAN_ACTIVE = i18nLocalize(PLAN, typeof PLAN_VI !== 'undefined' ? PLAN_VI : null, i18nGetLang())
+  document.documentElement.lang = i18nGetLang()
+  localStorage.setItem('pe-lang', i18nGetLang())
+}
+function enBadge(w){ return (i18nGetLang()==='vi' && w._fallback) ? '<span class="tag tag-en">EN</span>' : '' }
+
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;') }
+
+function weeksLabel(n){ return t(n===1?'weeks_count_one':'weeks_count',{n}) }
 
 function tag(cls,label){ return `<span class="tag ${cls}">${label}</span>` }
 
@@ -55,7 +68,7 @@ function revealBlock(code, lang) {
   const id = 'rev-' + Math.random().toString(36).slice(2,8)
   return `<div class="reveal-wrap">
     <button class="reveal-toggle" onclick="toggleReveal(this,'${id}')">
-      <span class="rev-icon">👁</span> Show code — write it yourself first
+      <span class="rev-icon">👁</span> ${t('show_code')}
     </button>
     <div class="reveal-body" id="${id}">${codeBlock(code, lang)}</div>
   </div>`
@@ -64,6 +77,7 @@ function revealBlock(code, lang) {
 function exploreItem(item, idx){
   if (!item || !item.text) return ''
   let inner = `<div class="explore-text">${item.text}</div>`
+  if(item.predict) inner += predictHTML(item.predict)
   if(item.code) {
     inner += item.reveal ? revealBlock(item.code, item.lang||'bash') : codeBlock(item.code, item.lang||'bash')
   }
@@ -83,10 +97,10 @@ function labHTML(lab, color){
   `).join('')
   const sol = lab.solution ? `
     <button class="solution-toggle" onclick="toggleSolution(this)">
-      📦 Show complete solution — try it yourself first <span class="arr">▼</span>
+      📦 ${t('show_solution')} <span class="arr">▼</span>
     </button>
     <div class="solution-body">
-      <p class="solution-note">Only look after a genuine attempt.</p>
+      <p class="solution-note">${t('solution_note')}</p>
       ${lab.solution.content ? codeBlock(lab.solution.content, lab.solution.lang||'bash') : ''}
     </div>` : ''
 
@@ -97,17 +111,17 @@ function labHTML(lab, color){
     </div>
     <div class="lab-body">
       ${lab.goal?`<div class="lab-goal">${esc(lab.goal)}</div>`:''}
-      <div class="section-label">Lab steps</div>
+      <div class="section-label">${t('lab_steps')}</div>
       <ul class="explore-list">${explores}</ul>
-      ${hints?`<div class="section-label">Hints</div>${hints}`:''}
-      ${sol?`<div class="section-label">Solution</div>${sol}`:''}
+      ${hints?`<div class="section-label">${t('hints')}</div>${hints}`:''}
+      ${sol?`<div class="section-label">${t('solution')}</div>${sol}`:''}
     </div>
   </div>`
 }
 
 function refsHTML(refs){
   if(!refs||!refs.length) return ''
-  return `<h3>References</h3><div class="refs">${refs.map(r=>`
+  return `<h3>${t('references')}</h3><div class="refs">${refs.map(r=>`
     <div class="ref-card">
       <div class="ref-type">${esc(r.type)}</div>
       ${r.url?`<a class="ref-name" href="${esc(r.url)}" target="_blank">${esc(r.name)}</a>`:`<div class="ref-name">${esc(r.name)}</div>`}
@@ -116,9 +130,52 @@ function refsHTML(refs){
 }
 
 function checklistHTML(id, items){
-  return `<h3>Week checklist</h3><ul class="checklist">${items.map((item,i)=>`
+  return `<h3>${t('week_checklist')}</h3><ul class="checklist">${items.map((item,i)=>`
     <li><input type="checkbox" id="${id}-c${i}"><label for="${id}-c${i}">${esc(item)}</label></li>
   `).join('')}</ul>`
+}
+
+// ── Learning-ladder blocks ───────────────────────────────────
+function storyHTML(s){
+  if(!s) return ''
+  return `<div class="ladder story"><div class="ladder-label">${t('story')}</div><p>${s}</p></div>`
+}
+function intuitionHTML(i){
+  if(!i) return ''
+  return `<div class="ladder intuition"><div class="ladder-label">${t('intuition')}</div><p>${i.analogy}</p>${
+    i.breaks ? `<div class="breaks"><div class="ladder-label">${t('analogy_breaks')}</div><p>${i.breaks}</p></div>` : ''}</div>`
+}
+function vizSlotsHTML(names){
+  return (names||[]).map(n=>`<div class="viz-slot viz-container" data-viz="${esc(n)}"></div>`).join('')
+}
+function termsHTML(terms){
+  if(!terms || !terms.length) return ''
+  return `<h3>${t('naming')}</h3><div class="terms-grid">${terms.map(x=>`
+    <div class="term-card"><strong>${esc(x.term)}</strong>${x.analogy?`<em>≈ ${esc(x.analogy)}</em><br>`:''}${x.def}</div>`).join('')}</div>`
+}
+function foundationsHTML(f){
+  if(!f) return ''
+  return callout('ddia', `📖 ${t('foundations')} — ${esc(f.chapter)}`,
+    `<ul>${f.ideas.map(i=>`<li>${i}</li>`).join('')}</ul>${f.read?`<p><em>${t('read_section')} ${esc(f.read)}</em></p>`:''}`)
+}
+function qaHTML(qa){
+  if(!qa || !qa.length) return ''
+  return `<h3>${t('recall')}</h3><div class="qa-list">${qa.map(x=>`
+    <button class="hint-toggle" onclick="toggleHint(this)"><span class="arr">▶</span> ${x.q}</button>
+    <div class="hint-body">${x.a}</div>`).join('')}</div>`
+}
+function predictHTML(p){
+  if(!p) return ''
+  return `<div class="predict-box"><div class="ladder-label">${t('predict')}</div><p>${p.ask}</p>
+    <button class="hint-toggle" onclick="toggleHint(this)"><span class="arr">▶</span> ${t('show_answer')}</button>
+    <div class="hint-body">${p.answer}</div></div>`
+}
+function mountVizSlots(){
+  document.querySelectorAll('.viz-slot').forEach(el=>{
+    const name = el.getAttribute('data-viz')
+    if (typeof VIZ !== 'undefined' && VIZ[name]) VIZ[name](el)
+    else el.textContent = 'Missing visualisation: ' + name
+  })
 }
 
 // ── Diagrams ──────────────────────────────────────────────────
@@ -414,75 +471,94 @@ const DIAGRAMS = {
 function buildSidebar(){
   const nav = document.getElementById('sidebar-nav')
   let html = ''
-  PLAN.modules.forEach(mod=>{
+  PLAN_ACTIVE.modules.forEach(mod=>{
     html += `<div class="sb-group">
       <div class="sb-group-label" style="color:${mod.color}">${mod.title}</div>`
     mod.weeks.forEach(w=>{
       html += `<a class="sb-item${w.optional?' sb-optional':''}" href="#${w.id}">
-        <span class="sb-dot" style="background:${mod.color}${w.optional?';opacity:.55':''}"></span>${w.num} · ${w.title}${w.optional?' <span style="font-size:9px;opacity:.7">(opt)</span>':''}
+        <span class="sb-dot" style="background:${mod.color}${w.optional?';opacity:.55':''}"></span>${w.num} · ${w.title}${w.optional?' <span style="font-size:9px;opacity:.7">(opt)</span>':''} ${enBadge(w)}
       </a>`
     })
     html += '</div>'
   })
+  html += `<div class="sb-group"><a class="sb-item" href="#interview"><span class="sb-dot" style="background:var(--sb-muted)"></span>${t('interview_prep')}</a></div>`
   nav.innerHTML = html
-  // append theme switcher at bottom
+  const ovl = document.getElementById('sb-overview-label')
+  if (ovl) ovl.textContent = t('overview')
+  const old = document.querySelector('.theme-switcher')
+  if (old) old.remove()
   const sw = document.createElement('div')
   sw.className = 'theme-switcher'
+  const lang = i18nGetLang()
   sw.innerHTML = `
-    <div class="theme-label">Theme</div>
+    <div class="theme-label">${t('language')}</div>
+    <div class="lang-btns">
+      <div class="lang-btn${lang==='en'?' active':''}" onclick="setLang('en')">EN</div>
+      <div class="lang-btn${lang==='vi'?' active':''}" onclick="setLang('vi')">VI</div>
+    </div>
+    <div class="theme-label" style="margin-top:.6rem">${t('theme')}</div>
     <div class="theme-btns">
       <div class="theme-btn slate active" onclick="setTheme('slate',this)">Slate</div>
       <div class="theme-btn pink" onclick="setTheme('pink',this)" id="theme-btn-pink">✿ Pink</div>
       <div class="theme-btn dark" onclick="setTheme('dark',this)">Dark</div>
     </div>`
   document.querySelector('.sidebar').appendChild(sw)
+  const sub = document.getElementById('sb-logo-sub')
+  if (sub) sub.textContent = weeksLabel(PLAN_ACTIVE.modules.reduce((n,m)=>n+m.weeks.length,0)) + ' · Java / Spring Boot'
 }
 
 // ── Main content ──
+function weekHTML(week, mod){
+  let html = `<div class="section-wrapper" id="${week.id}">`
+  html += `<div class="week-header">
+    <div class="week-accent" style="background:${mod.color}"></div>
+    <div class="week-meta">
+      <div class="week-num">${week.num} · ${mod.title}</div>
+      <div class="week-title">${esc(week.title)} ${enBadge(week)}</div>
+      <div class="week-subtitle">${esc(week.subtitle)}</div>
+      <div class="week-tags">${week.tagClasses.map((c,i)=>tag(c,week.tagLabels[i])).join('')}${week.optional?`<span class="optional-badge">${t('optional_badge')}</span>`:''}</div>
+    </div>
+  </div>`
+  html += `<h3>${t('what_you_learn')}</h3><ul>${week.objectives.map(o=>`<li>${o}</li>`).join('')}</ul>`
+  html += storyHTML(week.story)
+  html += intuitionHTML(week.intuition)
+  html += vizSlotsHTML(week.viz)
+  if(week.diagram) html += diagramHTML(week.diagram)
+  html += termsHTML(week.terms)
+  html += foundationsHTML(week.ddiaFoundations)
+  if(week.setup && week.setup.label){
+    html += `<h3>${esc(week.setup.label)}</h3>`
+    if(week.setup.note) html += `<p>${week.setup.note}</p>`
+    if(week.setup.code) html += codeBlock(week.setup.code, week.setup.lang)
+  } else if(week.setup){
+    html += setupBlock(week.setup)
+  }
+  if(week.setup2 && week.setup2.label){
+    html += `<h4>${esc(week.setup2.label)}</h4>`
+    if(week.setup2.code) html += codeBlock(week.setup2.code, week.setup2.lang)
+  }
+  html += `<h3 class="labs-h">${t('lab_exercises')}</h3>`
+  week.labs.forEach(lab=>{ html += labHTML(lab, mod.color) })
+  const refs = refsHTML(week.refs)
+  if(week.ddia) html += `<h3>${t('go_deeper')}</h3>` + callout('ddia',`📖 DDIA — ${week.ddia.chapter}`,`<p>${week.ddia.note}</p>`) + refs
+  else if(refs) html += refs
+  html += qaHTML(week.qa)
+  html += checklistHTML(week.id, week.checklist)
+  html += '</div>'
+  return html
+}
+
 function buildContent(){
   const main = document.getElementById('main-content')
   let html = ''
-  PLAN.modules.forEach(mod=>{
-    mod.weeks.forEach(week=>{
-      html += `<div class="section-wrapper" id="${week.id}">`
-      // Week header
-      html += `<div class="week-header">
-        <div class="week-accent" style="background:${mod.color}"></div>
-        <div class="week-meta">
-          <div class="week-num">${week.num} · ${mod.title}</div>
-          <div class="week-title">${esc(week.title)}</div>
-          <div class="week-subtitle">${esc(week.subtitle)}</div>
-          <div class="week-tags">${week.tagClasses.map((c,i)=>tag(c,week.tagLabels[i])).join('')}${week.optional?'<span class="optional-badge">⭐ Optional — do after rotation starts</span>':''}</div>
-        </div>
-      </div>`
-      // Objectives
-      html += `<h3>What you will learn</h3><ul>${week.objectives.map(o=>`<li>${o}</li>`).join('')}</ul>`
-      // DDIA
-      if(week.ddia) html += callout('ddia',`📖 DDIA — ${week.ddia.chapter}`,`<p>${week.ddia.note}</p>`)
-      // Diagram
-      if(week.diagram) html += diagramHTML(week.diagram)
-      // Setup — supports both old format (label+code) and new format (desc+steps)
-      if(week.setup && week.setup.label){
-        html += `<h3>${esc(week.setup.label)}</h3>`
-        if(week.setup.note) html += `<p>${week.setup.note}</p>`
-        if(week.setup.code) html += codeBlock(week.setup.code, week.setup.lang)
-      } else if(week.setup){
-        html += setupBlock(week.setup)
-      }
-      if(week.setup2 && week.setup2.label){
-        html += `<h4>${esc(week.setup2.label)}</h4>`
-        if(week.setup2.code) html += codeBlock(week.setup2.code, week.setup2.lang)
-      }
-      // Labs
-      html += `<h3>Lab exercises</h3>`
-      week.labs.forEach(lab=>{ html += labHTML(lab, mod.color) })
-      // Refs + checklist
-      html += refsHTML(week.refs)
-      html += checklistHTML(week.id, week.checklist)
-      html += '</div>'
-    })
+  PLAN_ACTIVE.modules.forEach(mod=>{
+    mod.weeks.forEach(week=>{ html += weekHTML(week, mod) })
   })
+  html += interviewHTML()
   main.innerHTML = html
+  mountVizSlots()
+  cardsRender()
+
 
   // Mount interactive visualisations
   const vizMap = {
@@ -514,12 +590,7 @@ function buildContent(){
     const week = document.getElementById(weekId)
     if (!week) return
     // Find the "Lab exercises" h3 — insert visuals before it
-    const allH3 = week.querySelectorAll('h3')
-    // Last h3 is "Lab exercises", second-to-last is "References" or similar
-    // We want to insert AFTER objectives/ddia/setup, BEFORE labs
-    // Find h3 whose text is "Lab exercises"
-    let anchor = null
-    allH3.forEach(h => { if (h.textContent.trim() === 'Lab exercises') anchor = h })
+    const anchor = week.querySelector('h3.labs-h')
     types.forEach(type => {
       if (!VIZ[type]) return
       const el = document.createElement('div')
@@ -534,30 +605,31 @@ function buildContent(){
 // ── Overview ──
 function buildOverview(){
   const el = document.getElementById('overview-content')
-  const cards = PLAN.modules.map(m=>`
+  const total = PLAN_ACTIVE.modules.reduce((n,m)=>n+m.weeks.length,0)
+  const cards = PLAN_ACTIVE.modules.map(m=>`
     <div class="module-card">
       <div class="module-card-top">
         <div class="module-icon" style="background:${m.color}18;color:${m.color}">${m.icon}</div>
-        <h4>${m.title} · ${m.weeks.length} week${m.weeks.length>1?'s':''}</h4>
+        <h4>${m.title} · ${weeksLabel(m.weeks.length)}</h4>
       </div>
       <p>${esc(m.desc)}</p>
       <div class="module-weeks">${m.weeks.map(w=>w.num+': '+w.title).join(' &middot; ')}</div>
     </div>`).join('')
-  const qrefs = PLAN.quality_refs.map(r=>`
+  const qrefs = PLAN_ACTIVE.quality_refs.map(r=>`
     <div class="q-ref"><div class="q-dot"></div>
       <span><strong>${esc(r.name)}</strong> — ${esc(r.note)}</span>
     </div>`).join('')
   el.innerHTML = `
-    <h1>${esc(PLAN.meta.title)}</h1>
+    <h1>${esc(PLAN_ACTIVE.meta.title)}</h1>
     <div class="week-tags" style="margin-bottom:1.5rem">
-      <span class="tag tag-db">13 weeks</span>
+      <span class="tag tag-db">${weeksLabel(total)}</span>
       <span class="tag tag-java">Java / Spring Boot</span>
       <span class="tag tag-infra">Backbase · Banking</span>
     </div>
-    <p>${esc(PLAN.meta.context)}</p>
-    <h3>Modules</h3><div class="module-grid">${cards}</div>
-    <h3>Plan validated against</h3>
-    <p style="font-size:14px;color:var(--muted)">Curriculum and lab approach cross-referenced with these widely-respected resources:</p>
+    <p>${esc(PLAN_ACTIVE.meta.context)}</p>
+    <h3>${t('modules')}</h3><div class="module-grid">${cards}</div>
+    <h3>${t('validated_against')}</h3>
+    <p style="font-size:14px;color:var(--muted)">${t('validated_note')}</p>
     <div class="quality-bar">${qrefs}</div>`
 }
 
@@ -565,10 +637,8 @@ function buildOverview(){
 function toggleReveal(btn, id) {
   const body = document.getElementById(id)
   const open = body.classList.toggle('open')
-  btn.querySelector('.rev-icon').textContent = open ? '🙈' : '👁'
-  btn.querySelector('span:last-child') && (btn.lastChild.textContent = open ? ' Hide' : ' Show code — write it yourself first')
-  if (open) btn.innerHTML = '<span class="rev-icon">🙈</span> Hide solution'
-  else btn.innerHTML = '<span class="rev-icon">👁</span> Show code — write it yourself first'
+  if (open) btn.innerHTML = '<span class="rev-icon">🙈</span> ' + t('hide_solution')
+  else btn.innerHTML = '<span class="rev-icon">👁</span> ' + t('show_code')
 }
 
 function toggleHint(btn){
@@ -591,26 +661,6 @@ function copyCode(btn){
   navigator.clipboard.writeText(code.textContent).then(()=>{
     btn.textContent='copied!'; setTimeout(()=>btn.textContent='copy',1800)
   })
-  // Mount additional viz for weeks with multiple visualisations
-  Object.entries(multiViz).forEach(([weekId, types]) => {
-    const week = document.getElementById(weekId)
-    if (!week) return
-    // Find the "Lab exercises" h3 — insert visuals before it
-    const allH3 = week.querySelectorAll('h3')
-    // Last h3 is "Lab exercises", second-to-last is "References" or similar
-    // We want to insert AFTER objectives/ddia/setup, BEFORE labs
-    // Find h3 whose text is "Lab exercises"
-    let anchor = null
-    allH3.forEach(h => { if (h.textContent.trim() === 'Lab exercises') anchor = h })
-    types.forEach(type => {
-      if (!VIZ[type]) return
-      const el = document.createElement('div')
-      el.className = 'viz-container'
-      if (anchor) anchor.parentNode.insertBefore(el, anchor)
-      else week.appendChild(el)
-      VIZ[type](el)
-    })
-  })
 }
 
 // ── Persist checkboxes ──
@@ -626,13 +676,15 @@ function updateProgress(){
   const total=document.querySelectorAll('.checklist input').length
   const done=document.querySelectorAll('.checklist input:checked').length
   const el=document.getElementById('sb-progress')
-  if(el) el.textContent=`${done}/${total} complete (${Math.round(done/total*100)}%)`
+  if(el) el.textContent=t('progress',{done,total,pct:total?Math.round(done/total*100):0})
 }
 
 // ── Scroll spy ──
+let scrollSpyIO = null
 function initScrollSpy(){
   const items=document.querySelectorAll('.sb-item[href^="#"]')
-  const io=new IntersectionObserver(entries=>{
+  if(scrollSpyIO) scrollSpyIO.disconnect()
+  const io=scrollSpyIO=new IntersectionObserver(entries=>{
     entries.forEach(e=>{
       if(e.isIntersecting) items.forEach(n=>n.classList.toggle('active',n.getAttribute('href')==='#'+e.target.id))
     })
@@ -701,8 +753,93 @@ function setTheme(name, btn) {
   }
 }
 
-document.addEventListener('DOMContentLoaded',()=>{
+// ── Interview Prep ───────────────────────────────────────────
+const CARDS_KEY = 'pe-cards'
+let cardsSession = null
+function cardsState(){ try { return JSON.parse(localStorage.getItem(CARDS_KEY)||'{}') } catch(e){ return {} } }
+
+function interviewHTML(){
+  const iv = PLAN_ACTIVE.interview
+  const cards = collectCards(PLAN_ACTIVE)
+  let html = `<div class="section-wrapper" id="interview">
+    <div class="week-header"><div class="week-accent" style="background:var(--accent)"></div>
+    <div class="week-meta"><div class="week-title">${t('interview_prep')}</div><div class="week-subtitle">${t('ip_intro')}</div></div></div>`
+  html += `<h3>${t('ip_cards')}</h3><div id="cards-area"></div>`
+  if (iv) {
+    html += `<h3>${esc(iv.framework.title)}</h3><p>${iv.framework.intro}</p>
+      <div class="terms-grid">${iv.framework.steps.map(s=>`<div class="term-card"><strong>${esc(s.label)}</strong>${s.text}</div>`).join('')}</div>
+      <div class="ladder intuition"><p>${iv.framework.example}</p></div>`
+    html += `<h3>${esc(iv.story.title)}</h3><p>${iv.story.intro}</p>
+      <div class="terms-grid">${iv.story.fields.map(f=>`<div class="term-card"><strong>${esc(f.label)}</strong><em>${f.hint}</em></div>`).join('')}</div>`
+    html += `<h3>${t('ip_scenarios')}</h3><div class="qa-list">${iv.scenarios.map(s=>`
+      <button class="hint-toggle" onclick="toggleHint(this)"><span class="arr">▶</span> ${esc(s.title)}</button>
+      <div class="hint-body"><p><strong>${s.prompt}</strong></p><ul>${s.hints.map(h=>`<li>${h}</li>`).join('')}</ul></div>`).join('')}</div>`
+    html += `<h3>${t('ip_design')}</h3><div class="terms-grid">${iv.designChecklist.map(g=>`
+      <div class="term-card"><strong>${esc(g.label)}</strong><ul>${g.items.map(i=>`<li>${i}</li>`).join('')}</ul></div>`).join('')}</div>`
+    html += `<h3>${t('ip_redflags')}</h3><ul>${iv.redFlags.map(r=>`<li>${r}</li>`).join('')}</ul>`
+  }
+  const byWeek = {}
+  cards.forEach(c=>{ (byWeek[c.weekId] = byWeek[c.weekId] || {title:c.weekTitle, items:[]}).items.push(c) })
+  html += `<h3>${t('ip_bank')}</h3>` + (cards.length
+    ? Object.keys(byWeek).map(id=>`<h4>${esc(byWeek[id].title)}</h4><div class="qa-list">${byWeek[id].items.map(c=>`
+        <button class="hint-toggle" onclick="toggleHint(this)"><span class="arr">▶</span> ${c.q}</button><div class="hint-body">${c.a}</div>`).join('')}</div>`).join('')
+    : `<p>${t('ip_no_qa')}</p>`)
+  return html + '</div>'
+}
+
+function cardsRender(){
+  const area = document.getElementById('cards-area')
+  if (!area) return
+  const cards = collectCards(PLAN_ACTIVE)
+  const due = cardsDue(cards, cardsState(), Date.now())
+  if (!cardsSession) {
+    area.innerHTML = due.length
+      ? `<p>${t('cards_due',{n:due.length})}</p><button class="fc-btn" onclick="cardsStart()">${t('cards_start')}</button>`
+      : `<p>${t('cards_none')}</p>`
+    return
+  }
+  const s = cardsSession
+  if (s.idx >= s.queue.length) { cardsSession = null; area.innerHTML = `<p>${t('cards_done')}</p>`; return }
+  const c = s.queue[s.idx]
+  area.innerHTML = `<div class="fc">
+    <div class="ladder-label">${t('cards_from',{week:esc(c.weekTitle)})} · ${s.idx+1}/${s.queue.length}</div>
+    <div class="fc-q">${c.q}</div>
+    ${s.revealed
+      ? `<div class="fc-a">${c.a}</div><div class="fc-row">
+          <button class="fc-btn good" onclick="cardsGrade('know')">${t('cards_know')}</button>
+          <button class="fc-btn" onclick="cardsGrade('unsure')">${t('cards_unsure')}</button>
+          <button class="fc-btn bad" onclick="cardsGrade('forgot')">${t('cards_forgot')}</button></div>`
+      : `<button class="fc-btn" onclick="cardsReveal()">${t('cards_reveal')}</button>`}
+  </div>`
+}
+function cardsStart(){
+  const due = cardsDue(collectCards(PLAN_ACTIVE), cardsState(), Date.now())
+  cardsSession = { queue: due, idx: 0, revealed: false }
+  cardsRender()
+}
+function cardsReveal(){ cardsSession.revealed = true; cardsRender() }
+function cardsGrade(g){
+  const c = cardsSession.queue[cardsSession.idx]
+  localStorage.setItem(CARDS_KEY, JSON.stringify(cardGrade(cardsState(), c.id, g, Date.now())))
+  cardsSession.idx++; cardsSession.revealed = false
+  cardsRender()
+}
+
+function rebuildAll(){
+  cardsSession = null
   buildOverview(); buildSidebar(); buildContent(); initChecks(); initScrollSpy()
-  const savedTheme = localStorage.getItem('pe-theme') || 'slate'
-  setTheme(savedTheme, null)
+  setTheme(localStorage.getItem('pe-theme') || 'slate', null)
+}
+function setLang(lang){
+  const act = document.querySelector('.sb-item.active')
+  const href = act && act.getAttribute && act.getAttribute('href')
+  applyLang(lang)
+  rebuildAll()
+  const target = href && document.getElementById(href.slice(1))
+  if (target && target.scrollIntoView) target.scrollIntoView()
+}
+
+document.addEventListener('DOMContentLoaded',()=>{
+  applyLang(localStorage.getItem('pe-lang') || 'en')
+  rebuildAll()
 })

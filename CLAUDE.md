@@ -12,18 +12,28 @@ Always edit the source files, then run the build script to regenerate the HTML.
 **Never edit `index.html` directly — it is overwritten on every build.**
 
 ```
-data/                     — One JS file per module (edit these for content)
+data/                     — One JS file per module (edit these for content, English)
   01_db.js                  — DB module (weeks 1–4)
   02_java.js                — Java Performance module (weeks 5–6)
   03_spring.js              — Spring Internals module (weeks 7–8)
-  04_infra.js               — Cloud & Kubernetes module (weeks 9–10b)
-  05_net.js                 — Networking module (weeks 11–12, optional)
-  06_design.js              — System Design module (week 13)
+  04_infra.js               — Cloud & Kubernetes module (weeks 9–13)
+  05_net.js                 — Networking module (weeks 14–15, optional)
+  06_design.js              — System Design module (week 16)
+  interview.js              — Interview Prep static content (becomes PLAN.interview)
+  vi/                       — Vietnamese overlays (see "Internationalisation")
+    _meta.js                  — meta + quality_refs overlay
+    _interview.js             — interview overlay
+    NN_x.js                   — one overlay per module, mirrors data/NN_x.js
 
+i18n.js                   — UI string table, t(), overlay merge/localize/validate
+cards.js                  — Flashcard (Leitner) logic: collectCards, cardsDue, cardGrade
 renderer.js               — JS rendering engine (DOM generation, interactions)
 styles.css                — All CSS including theme variables
-interactive_visuals.js    — Interactive diagram functions (VIZ object)
-build.py                  — Assembles PLAN from data/ files; HTML shell lives here
+interactive_visuals.js    — Legacy interactive diagram functions (VIZ object)
+viz/*.js                  — New simulations, one file per simulation (VIZ.<name>)
+tests/                    — node:test suites + helpers.mjs (vm sandbox loader)
+build.js                  — Assembles PLAN from data/; HTML shell lives here
+package.json              — scripts: build, test
 
 Build output:
   index.html              — The single distributable file (build artifact)
@@ -31,27 +41,34 @@ Build output:
 
 The numbered prefix (01_, 02_, …) sets the sidebar order. All source files live
 in the same directory as this CLAUDE.md (except module data, which is in `data/`).
+`build.js` inlines `i18n.js`, `cards.js`, `interactive_visuals.js`, `viz/*.js`
+(sorted), `renderer.js`, `styles.css`, the data and the overlays into `index.html`.
 
 ---
 
-## Build command
-
-After any edit, run this to regenerate the HTML:
+## Build and test commands
 
 ```bash
-node build.js
+node build.js     # or: npm run build — regenerate index.html
+npm test          # node --test tests/*.test.mjs — unit tests (pure logic + renderer in a vm sandbox)
 ```
 
 The build script:
-1. Reads `data/*.js` in sorted order (01 → 06)
-2. Wraps them in `const PLAN = { meta, quality_refs, modules: [...] };`
-3. Validates JS syntax with `node --check`
-4. Embeds `banking-app-starter.zip` as base64
-5. Writes `index.html`
+1. Reads module files matching `/^\d{2}_.+\.js$/` in `data/` in sorted order (01 → 06); other files such as `interview.js` are loaded separately
+2. Reads optional `data/interview.js` → `PLAN.interview`
+3. Reads `data/vi/*.js` overlays → `PLAN_VI`, and validates module overlays against the English plan (validation covers module overlays only, not `_meta` / `_interview`)
+   (prints `⚠ i18n: ...` warnings; fix these, a clean build prints none)
+4. Wraps them in `const PLAN = {...}; const PLAN_VI = {...};`
+5. Validates JS syntax with `node --check` (i18n.js, cards.js, renderer.js, visuals + viz/*.js)
+6. Embeds `banking-app-starter.zip` as base64
+7. Writes `index.html` (week count in the subtitle and sidebar is computed from the data)
 
 The HTML shell (`<!DOCTYPE html>`, `<head>`, favicon, `<body>` scaffold) and
-`PLAN_META` (title, subtitle, quality_refs) are embedded directly in `build.py`
-— there is no `template.html`.
+`PLAN_META` (title, subtitle, quality_refs) are embedded directly in `build.js`
+— there is no `template.html` and no `build.py`.
+
+Run `npm test` and `node build.js` after any change to `i18n.js`, `cards.js`,
+`renderer.js`, `build.js` or data shape.
 
 ---
 
@@ -61,7 +78,7 @@ The HTML shell (`<!DOCTYPE html>`, `<head>`, favicon, `<body>` scaffold) and
 
 ```js
 {
-  id: "module-wN",          // e.g. "db-w1", "java-w5", "infra-w10b"
+  id: "module-wN",          // e.g. "db-w1", "java-w5", "infra-w13"
   num: "Week N",
   module: "db",             // db | java | spring | infra | net | design
   title: "...",
@@ -70,11 +87,12 @@ The HTML shell (`<!DOCTYPE html>`, `<head>`, favicon, `<body>` scaffold) and
   tagClasses: ["tag-db", "tag-time"],
   tagLabels: ["DB Internals", "~11 hours"],
   optional: true,           // omit if not optional — shows amber badge
-  ddia: {                   // omit if no DDIA reading
+  objectives: [ "string", ... ],
+  ddia: {                   // omit if no DDIA reading (rendered under "Go deeper")
     chapter: "Chapter N — Title",
     note: "What to read and why"
   },
-  diagram: { type: "btree", caption: "..." },  // omit if no diagram
+  diagram: { type: "btree", caption: "..." },  // legacy; omit if no diagram
   setup: {                  // week-level setup (old format, some weeks)
     label: "...",
     note: "...",
@@ -83,9 +101,28 @@ The HTML shell (`<!DOCTYPE html>`, `<head>`, favicon, `<body>` scaffold) and
   },
   labs: [ ...lab objects ],
   refs: [ ...ref objects ],
-  checklist: [ "string", "string", ... ]
+  checklist: [ "string", "string", ... ],
+
+  // ── Learning-ladder blocks (all optional, additive; older weeks omit them) ──
+  story: "HTML string — the concrete problem that motivates the week",
+  intuition: { analogy: "...", breaks: "where the analogy stops being true" },
+  viz: ["sim-name"],        // names of VIZ.<name> functions mounted into slots
+  terms: [ { term: "offset", def: "...", analogy: "optional" } ],
+  ddiaFoundations: { chapter: "Ch 3", ideas: ["..."], read: "Section name" },
+  qa: [ { q: "...", a: "..." } ]   // recall questions; also feed Interview Prep + flashcards
 }
 ```
+
+Inline tooltip markup `<span class="term" data-def="definition">word</span>` works only in raw-HTML fields (story, intuition, term def, qa, predict, lab text/note, etc.). In escaped fields (title, subtitle, lab title/goal, checklist, ref fields, term/analogy names) it is shown literally.
+
+### Week render order
+
+header → objectives → **story** → **intuition** → **viz slots** (`week.viz`) →
+legacy `diagram` → **terms** → **ddiaFoundations** → setup → labs →
+**Go deeper** (legacy `ddia` callout + refs) → **Recall** (`qa`) → checklist.
+
+The legacy `ddia` callout now comes after the labs. Weeks without ladder blocks
+render exactly as before (backward compatible).
 
 ### Lab object schema
 
@@ -105,6 +142,10 @@ The HTML shell (`<!DOCTYPE html>`, `<head>`, favicon, `<body>` scaffold) and
   explore: [                // numbered learning steps
     {
       text: "What to do — action first, then what to observe.",
+      predict: {            // optional: learner commits to a guess before running
+        ask: "What do you expect to see?",
+        answer: "Revealed on click."
+      },
       code: `...`,          // omit if no code for this step
       lang: "sql",
       reveal: true,         // omit unless code is a solution student should write
@@ -125,12 +166,49 @@ The HTML shell (`<!DOCTYPE html>`, `<head>`, favicon, `<body>` scaffold) and
 }
 ```
 
+`predict` renders between the step text and its code ("Predict first" box with a
+hidden answer).
+
 ### Ref object schema
 
 ```js
 { type: "Postgres docs", name: "Link text", url: "https://...", desc: "One line." }
 // url: null for books (DDIA etc.)
 ```
+
+### Interview Prep (`data/interview.js`)
+
+Static content: `{ framework, story, scenarios, designChecklist, redFlags }`.
+The Interview Prep page also aggregates every week's `qa` into a question bank
+and the flashcard deck. Cards are identified by `${weekId}:${index}` — do not
+reorder or delete `qa` entries casually, it resets their review state.
+
+---
+
+## Internationalisation (EN / VI)
+
+- English content stays in `data/*.js`. Vietnamese lives in overlays under
+  `data/vi/` and is merged at runtime. The language switch is in the sidebar;
+  the choice is stored in `pe-lang`.
+- UI chrome strings live in `I18N_UI` in `i18n.js` (`en` and `vi` tables). Use
+  `t('key', {var})` for any user-visible string in `renderer.js` or `viz/*.js`.
+  Every `en` key must have a `vi` twin (a test enforces this).
+- Overlay files default-export an object:
+  - `data/vi/NN_x.js` → `{ id: "<moduleId>", title?, desc?, weeks: { "<weekId>": partialWeek } }`
+  - `data/vi/_meta.js` → `{ meta?, quality_refs? }`
+  - `data/vi/_interview.js` → mirror of `data/interview.js`
+- A `partialWeek` mirrors the English week and contains only translated fields.
+- **Index alignment rule:** arrays (`objectives`, `labs`, `explore`, `hints`,
+  `terms`, `qa`, `checklist`, ...) are merged by index. The VI array must have the
+  same length and order as the EN array. Missing entries fall back to EN.
+- **KEEP keys are never translated and never overridden:**
+  `id, module, type, lang, code, url, content, os, tagClasses, tagClass, color, icon`
+  (`I18N_KEEP` in `i18n.js`). Code, commands, URLs and ids stay as in English.
+- **Technical terms stay English** inside Vietnamese text (index, partition,
+  offset, consumer group, idempotency, ...).
+- A week without an overlay renders in English with an "EN" badge in VI mode.
+- `build.js` prints `⚠ i18n:` warnings for unknown module/week ids, unknown keys,
+  wrong types and array length mismatches. Treat any warning as a bug.
 
 ---
 
@@ -144,9 +222,9 @@ The HTML shell (`<!DOCTYPE html>`, `<head>`, favicon, `<body>` scaffold) and
 | `data/01_db.js` | Database Internals | db-w1 – db-w4 |
 | `data/02_java.js` | Java Performance | java-w5 – java-w6 |
 | `data/03_spring.js` | Spring Internals | spring-w7 – spring-w8 |
-| `data/04_infra.js` | Cloud & Kubernetes | infra-w9 – infra-w10b |
-| `data/05_net.js` | Networking | net-w11 – net-w12 |
-| `data/06_design.js` | System Design | design-w13 |
+| `data/04_infra.js` | Cloud & Kubernetes | infra-w9 – infra-w13 |
+| `data/05_net.js` | Networking | net-w14 – net-w15 |
+| `data/06_design.js` | System Design | design-w16 |
 
 Find the week by searching for `id: "week-id"`, e.g.:
 ```bash
@@ -155,8 +233,22 @@ grep -n 'id: "db-w3"' data/01_db.js
 
 ### Adding a new week
 1. Add the week object to the correct module's `weeks: [...]` array
-2. Add `id: "new-id"` in the sidebar — the renderer auto-generates it
-3. If the week needs a new interactive diagram, add a `VIZ.typename` function in `interactive_visuals.js` and register it in the `vizMap` or `multiViz` object in `renderer.js`
+2. The sidebar is generated from `PLAN.modules`; no manual entry needed
+3. To mount a simulation, add `viz: ["name"]` to the week (see below)
+4. Add a matching `data/vi/` overlay if the week should be available in Vietnamese
+
+### Adding or editing interactive simulations
+- **New simulations go in `viz/<name>.js`**, one file per simulation, each defining
+  `VIZ.<name> = function(el) { ... }`. `build.js` concatenates `viz/*.js` (sorted)
+  after `interactive_visuals.js`.
+- Reference them from week data with `viz: ["name"]`; the renderer creates a slot
+  per name and calls `VIZ[name](el)` (a missing name shows a visible "Missing
+  visualisation" notice).
+- Any user-visible text in a simulation must use `t()` (add keys to both `en` and
+  `vi` in `I18N_UI`).
+- **Legacy diagrams** (`interactive_visuals.js`) are still registered through the
+  hard-coded `vizMap` / `multiViz` objects in `renderer.js` `buildContent()` and the
+  week's `diagram: { type }` field. Leave them as they are unless converting one.
 
 ### Changing visual styling
 → Edit **`styles.css`**
@@ -168,36 +260,26 @@ Theme variables are at the top in three blocks:
 
 Module accent colors are CSS variables: `--db-color`, `--java-color`, `--spring-color`, `--infra-color`, `--net-color`, `--design-color`
 
-### Adding or editing interactive diagrams
-→ Edit **`interactive_visuals.js`**
-
-Each diagram is a method on the `VIZ` object:
-```js
-VIZ.typename = function(el) {
-  el.innerHTML = `...your HTML...`
-  // attach event handlers, animations etc.
-}
-```
-
-Register it in `renderer.js`:
-- Single viz per week: add to `vizMap` object in `buildContent()`
-- Multiple viz per week: add to `multiViz` object in `buildContent()`
-
 ### Changing rendering logic or adding new UI components
 → Edit **`renderer.js`**
 
 Key functions:
 - `buildContent()` — generates all week/lab HTML, mounts viz
+- `weekHTML(week, mod)` — renders one week in the order above
 - `buildSidebar()` — generates nav items from PLAN.modules
 - `buildOverview()` — generates the overview/hero section
 - `labHTML(lab, color)` — renders a single lab card
-- `exploreItem(item, idx)` — renders one numbered explore step
+- `exploreItem(item, idx)` — renders one numbered explore step (incl. `predict`)
 - `setupBlock(setup)` — renders the setup block above explore steps
 - `codeBlock(code, lang)` — renders a dark-themed code block
 - `osTabs(id, tabs)` — renders Linux/macOS/Windows tab switcher
 - `revealBlock(code, lang)` — renders a hidden solution block
+- `storyHTML`, `intuitionHTML`, `vizSlotsHTML`, `termsHTML`, `foundationsHTML`,
+  `qaHTML`, `predictHTML` — learning-ladder blocks; `mountVizSlots()` mounts `week.viz`
+- `interviewHTML()` and `cardsStart/cardsReveal/cardsGrade` — Interview Prep page and flashcards
+- `applyLang(lang)` / `setLang(lang)` / `rebuildAll()` — language switching
 - `setTheme(name, btn)` — switches CSS theme and saves to localStorage
-- `bloomParticles(btn)` — 🌸 flower animation on pink theme button click
+- `bloomParticles(btn)` — flower animation on pink theme button click
 
 ### Changing the theme toggle or sidebar
 → Edit **`renderer.js`** — `buildSidebar()` function
@@ -212,68 +294,76 @@ Key functions:
 | Week ID | Title | Labs |
 |---------|-------|------|
 | `db-w1` | B-tree Indexes & EXPLAIN ANALYZE | 1: Sequential scan, 2: Add indexes, 3: Index traps |
-| `db-w2` | Partitioning, Triggers & Liquibase | 1: Partitioned table, 2: Audit trigger, 3: Liquibase |
-| `db-w3` | Query Optimizer, N+1 & HikariCP | 1: Stale statistics, 2: HikariCP exhaustion, 3: N+1 problem |
-| `db-w4` | Locking, Deadlocks & Isolation | 1: Isolation anomalies, 2: Deadlock reproduce & fix |
+| `db-w2` | Partitioning, DB Design & Triggers | 1: Partitioned table, 2: Audit trigger, 3: Liquibase |
+| `db-w3` | Query Optimizer, Statistics & Connection Pools | 1: Stale statistics, 2: HikariCP exhaustion, 3: N+1 problem |
+| `db-w4` | Locking, Deadlocks & Isolation Levels | 1: Isolation anomalies, 2: Deadlock reproduce & fix |
 
 ### data/02_java.js — Java Performance
 
 | Week ID | Title | Labs |
 |---------|-------|------|
-| `java-w5` | JVM & GC Tuning | 1: GC logging, 2: G1GC vs ZGC |
-| `java-w6` | Memory Leaks & Thread Pools | 1: Leak & heap dump, 2: Thread dump |
+| `java-w5` | JVM Internals & GC Tuning | 1: GC logging, 2: G1GC vs ZGC |
+| `java-w6` | Memory Leaks, Heap Dumps & Thread Pools | 1: Leak & heap dump, 2: Thread dump |
 
 ### data/03_spring.js — Spring Internals
 
 | Week ID | Title | Labs |
 |---------|-------|------|
 | `spring-w7` | IoC Container & Bean Lifecycle | 1: BeanPostProcessor, 2: Autoconfiguration |
-| `spring-w8` | AOP & @Transactional | 1: Self-invocation bug, 2: REQUIRES_NEW |
+| `spring-w8` | AOP, @Transactional & Security Filter Chain | 1: Self-invocation bug, 2: REQUIRES_NEW |
 
 ### data/04_infra.js — Cloud & Kubernetes
 
 | Week ID | Title | Labs |
 |---------|-------|------|
 | `infra-w9` | Docker & Containerisation | 1: Dockerfile, 2: Docker Compose |
-| `infra-w10` | K8s Resources, Scaling & Deployments | 1: OOMKill & QoS, 2: HPA, 3: Deployment strategies |
-| `infra-w10b` | GitOps & CI/CD (optional) | 1: GitOps mental model, 2: JVM in K8s |
+| `infra-w10` | Kubernetes Fundamentals | 1: First Deployment, 2: Services, 3: Health probes |
+| `infra-w11` | K8s Resources, QoS & Autoscaling | 1: OOMKill & QoS, 2: HPA |
+| `infra-w12` | Deployment Strategies & DB Migrations | 1: Strategies and migrations |
+| `infra-w13` | GitOps, CI/CD Concepts & GC in Production | 1: GitOps mental model, 2: JVM/GC in K8s |
 
 ### data/05_net.js — Networking (optional weeks)
 
 | Week ID | Title | Labs |
 |---------|-------|------|
-| `net-w11` | OSI Layers & TCP/IP | 1: ping & traceroute, 2: netcat, 3: curl & TLS |
-| `net-w12` | HTTP, DNS & Debugging | 1: curl HTTP, 2: DNS & JVM cache |
+| `net-w14` | OSI Layers & TCP/IP Debugging | 1: ping & traceroute, 2: netcat, 3: curl & TLS |
+| `net-w15` | HTTP, DNS & Application-Layer Debugging | 1: curl HTTP, 2: DNS & JVM cache |
 
 ### data/06_design.js — System Design
 
 | Week ID | Title | Labs |
 |---------|-------|------|
-| `design-w13` | Caching, Kafka & CAP | 1: Redis cache-aside, 2: Kafka partitions |
+| `design-w16` | Caching, Message Queues & CAP Theorem | 1: Redis cache-aside, 2: Kafka partitions |
+
+### Planned (not yet in the data)
+
+Kafka, Reliability (retries, idempotency, outbox, saga) and Observability modules
+are planned as later phases. Do not reference them as existing content.
 
 ---
 
 ## Interactive diagrams index
 
-Defined in `interactive_visuals.js`, mounted in `renderer.js`:
+Legacy diagrams, defined in `interactive_visuals.js`, mounted in `renderer.js`
+(check `grep -n "VIZ\." interactive_visuals.js` and `vizMap`/`multiViz` in
+`renderer.js` for the authoritative list and week mapping):
 
-| VIZ key | Week | What it shows |
-|---------|------|---------------|
-| `btree` | db-w1 | B-tree traversal animation — click value, watch path |
-| `deadlock` | db-w4 | Two transactions deadlocking step by step |
-| `n1` | db-w3 | N+1 vs JOIN FETCH side-by-side query counter |
-| `gc` | java-w5 | Heap regions filling, Minor/Full GC buttons |
-| `proxy` | spring-w8 | CGLIB proxy — external call vs self-invocation |
-| `tcp` | net-w11 | TCP + TLS handshake animated sequence |
-| `oomkill` | infra-w10 | JVM memory budget bars, QoS class cards |
-| `hpa` | infra-w10 | HPA timeline — load spike → scale up → stabilise |
-| `deploy` | infra-w10 | Rolling / Blue-Green / Canary tab switcher |
-| `expandcontract` | infra-w10 | Three-phase column rename stepper |
-| `gitops` | infra-w10b | Jenkins→ArgoCD→K8s clickable pipeline |
+| VIZ key | What it shows |
+|---------|---------------|
+| `btree` | B-tree traversal animation — click value, watch path |
+| `deadlock` | Two transactions deadlocking step by step |
+| `n1` | N+1 vs JOIN FETCH side-by-side query counter |
+| `gc` | Heap regions filling, Minor/Full GC buttons |
+| `proxy` | CGLIB proxy — external call vs self-invocation |
+| `tcp` | TCP + TLS handshake animated sequence |
+| `oomkill` | JVM memory budget bars, QoS class cards |
+| `hpa` | HPA timeline — load spike → scale up → stabilise |
+| `deploy` | Rolling / Blue-Green / Canary tab switcher |
+| `expandcontract` | Three-phase column rename stepper |
+| `gitops` | Jenkins→ArgoCD→K8s clickable pipeline |
 
-To add a new diagram:
-1. Add `VIZ.newkey = function(el) { ... }` to `interactive_visuals.js`
-2. In `renderer.js` `buildContent()`, add to `vizMap` (one per week) or `multiViz` (multiple per week)
+New simulations: create `viz/<name>.js` and reference it from the week via
+`viz: ["name"]` (see above).
 
 ---
 
@@ -283,7 +373,7 @@ To add a new diagram:
 
 ```bash
 # Find line number
-grep -n "text you want to change" data_part1.js
+grep -n "text you want to change" data/*.js
 
 # Then edit that line with str_replace or direct edit
 ```
@@ -319,7 +409,9 @@ Add `optional: true` to the week or lab object. Renders an amber badge.
 ### Add a new explore step between existing ones
 
 Find the explore array for the lab and insert at the correct position.
-Each item is `{ text, code?, lang?, note?, reveal?, os_tabs? }`.
+Each item is `{ text, predict?, code?, lang?, note?, reveal?, os_tabs? }`.
+If a VI overlay exists for the week, insert the matching entry at the same
+index there (index alignment rule).
 
 ### Change a note to a reveal block
 
@@ -378,6 +470,8 @@ To:
 |-----|---------|
 | `pe-v3` | Checklist checkbox states (JSON object, key = checkbox id) |
 | `pe-theme` | Selected theme name: `"slate"`, `"pink"`, or `"dark"` |
+| `pe-lang` | Selected language: `"en"` or `"vi"` |
+| `pe-cards` | Flashcard state (JSON: `{ "<weekId>:<index>": { box, due } }`) |
 
 ---
 
@@ -389,15 +483,15 @@ Just run the build — it validates all files before writing output:
 node build.js
 ```
 
-Each module file is a standalone JS object literal and is valid JS on its own
-(unlike the old split-declaration approach). You can also spot-check one file:
+Each module file is a standalone ES module with `export default { ... }` and is
+valid JS on its own. Spot-check one file:
 
 ```bash
 node --check data/01_db.js
-# (will show "Unexpected end of input" — normal, object literal is not a full script)
 ```
 
 Common syntax errors:
 - **Backtick inside template literal** — PowerShell `` ` `` line continuations break JS template strings. Use single-line commands or `@params` splatting instead.
 - **Real newline in double-quoted string** — use template literals (backticks) for multiline code, not double quotes.
-- **Unmatched brackets** — every `labs: [` needs a closing `]`, every `{` needs `}`. Check with the validator above.
+- **Unmatched brackets** — every `labs: [` needs a closing `]`, every `{` needs `}`.
+- **Duplicate keys** (e.g. two `refs:` in one week) parse silently and the last one wins — check after merges.
