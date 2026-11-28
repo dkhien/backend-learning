@@ -53,7 +53,7 @@ CREATE TABLE transactions (
 INSERT INTO accounts (customer_id, account_no, balance, branch_id, opened_at)
 SELECT (random()*50000+1)::INT, 'ACC'||LPAD(g::TEXT,8,'0'),
        (random()*100000)::NUMERIC(15,2), (random()*50+1)::INT,
-       NOW()-(random()*1000||' days')::INTERVAL
+       NOW()-random()*1000 * INTERVAL '1 day'
 FROM generate_series(1,10000) g;
 
 INSERT INTO transactions
@@ -63,7 +63,7 @@ SELECT (random()*9999+1)::INT,
        (random()*5000+1)::NUMERIC(15,2),
        (ARRAY['COMPLETED','COMPLETED','COMPLETED','PENDING','FAILED'])
          [floor(random()*5+1)],
-       NOW()-(random()*365||' days')::INTERVAL,
+       NOW()-random()*365 * INTERVAL '1 day',
        'REF'||(random()*1000000)::BIGINT::TEXT,
        (random()*50+1)::INT
 FROM generate_series(1,500000);
@@ -256,7 +256,7 @@ SELECT (random()*9999+1)::INT,
        (ARRAY['DEBIT','CREDIT','TRANSFER'])[floor(random()*3+1)],
        (random()*5000+1)::NUMERIC(15,2),
        (ARRAY['COMPLETED','PENDING','FAILED'])[floor(random()*3+1)],
-       '2025-01-01'::TIMESTAMPTZ + (random()*364||' days')::INTERVAL,
+       '2025-01-01'::TIMESTAMPTZ + random()*364 * INTERVAL '1 day',
        (random()*50+1)::INT
 FROM generate_series(1,100000);
 

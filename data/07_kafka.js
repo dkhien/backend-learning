@@ -55,12 +55,12 @@ export default {
         num: 1, title: "The log: offsets, bookmarks and replay",
         goal: "Produce to a one-partition topic, read it as a consumer group, inspect committed offsets and lag, then rewind the group to replay everything.",
         setup: {
-          desc: "Single-node Kafka in KRaft mode (one process is both broker and controller) using the official <code>apache/kafka</code> image. Commands are for bash or zsh; on Windows use WSL or Git Bash.",
+          desc: "Single-node Kafka in KRaft mode (one process is both broker and controller) using the official <code>apache/kafka</code> image, started by the lab kit (run from the repository root). Commands are for bash or zsh; on Windows use WSL or Git Bash (the kit itself also has <code>.\\labs\\lab.ps1</code>). No lab kit? <code>docker run -d --name kafka-lab -p 9092:9092 apache/kafka:4.0.0</code>",
           steps: [
-            { text: "Start Kafka. The image's default config listens on <code>localhost:9092</code>, which also works from your host thanks to the port mapping.", code: `docker run -d --name kafka -p 9092:9092 apache/kafka:3.9.0`, lang: "bash" },
-            { text: "Two helpers keep commands short: <code>kbin</code> lets you pipe input into a tool, <code>kit</code> is interactive so Ctrl-C reaches the tool. Define them in every terminal you open.", code: `kbin() { docker exec -i kafka /opt/kafka/bin/"$@"; }
-kit()  { docker exec -it kafka /opt/kafka/bin/"$@"; }`, lang: "bash" },
-            { text: "Wait about ten seconds, then check the broker answers (empty output means it is up and has no topics yet):", code: `kbin kafka-topics.sh --bootstrap-server localhost:9092 --list`, lang: "bash" }
+            { text: "Start Kafka. The command returns once the broker is healthy; it listens on <code>localhost:9092</code>.", code: `./labs/lab.sh up kafka`, lang: "bash" },
+            { text: "Two helpers keep commands short: <code>kbin</code> lets you pipe input into a tool, <code>kit</code> is interactive so Ctrl-C reaches the tool. Define them in every terminal you open.", code: `kbin() { docker exec -i kafka-lab /opt/kafka/bin/"$@"; }
+kit()  { docker exec -it kafka-lab /opt/kafka/bin/"$@"; }`, lang: "bash" },
+            { text: "Check the broker answers (empty output means it is up and has no topics yet):", code: `kbin kafka-topics.sh --bootstrap-server localhost:9092 --list`, lang: "bash" }
           ]
         },
         explore: [
@@ -84,7 +84,7 @@ kit()  { docker exec -it kafka /opt/kafka/bin/"$@"; }`, lang: "bash" },
   --topic payments --from-beginning --timeout-ms 5000 \\
   --property print.offset=true`,
             lang: "bash",
-            note: "Offsets 0–4, both times: reading did not remove anything. Without <code>--group</code> the tool uses a throwaway group and commits nothing, so every run starts from the beginning."
+            note: "Offsets 0–4, both times: reading did not remove anything. Without <code>--group</code> the tool uses a throwaway group and commits nothing, so every run starts from the beginning. When <code>--timeout-ms</code> ends a console consumer, Kafka 4.0 logs <code>ERROR ... TimeoutException</code> before the message count: that is the normal exit here, not a failure."
           },
           {
             text: "Now read as consumer group <code>billing</code>. Run the command twice.",
@@ -142,7 +142,7 @@ kbin kafka-consumer-groups.sh --bootstrap-server localhost:9092 \\
         num: 2, title: "Keys, partitions and consumer group assignment",
         goal: "See that equal keys share a partition, that messages without a key do not, and how a group assigns three partitions to one, three and five consumers.",
         setup: {
-          desc: "Kafka from lab 1 still running, helpers defined. You will need three or four terminals for the group part.",
+          desc: "Kafka from lab 1 still running, helpers defined. You will need up to six terminals for the group part (five consumers plus one to describe).",
           steps: [
             { text: "Create a topic with three partitions:", code: `kbin kafka-topics.sh --bootstrap-server localhost:9092 \\
   --create --topic transfers --partitions 3 --replication-factor 1`, lang: "bash" }
@@ -204,7 +204,7 @@ kbin kafka-consumer-groups.sh --bootstrap-server localhost:9092 \\
             code: `kbin kafka-consumer-groups.sh --bootstrap-server localhost:9092 \\
   --describe --group billing`,
             lang: "bash",
-            note: "A rebalance moves its partition to another member, which resumes from the committed offset. A clean shutdown leaves the group at once; a crashed process is only noticed after <code>session.timeout.ms</code> (45 s by default since Kafka 3.0), and its partitions sit unread until then."
+            note: "A rebalance moves its partition to another member, which resumes from the committed offset. A clean shutdown leaves the group at once; a crashed process is only noticed after <code>session.timeout.ms</code> (45 s by default since Kafka 3.0), and its partitions sit unread until then. The describe output may also list <code>payments</code> with no member: that is lab 1's committed offset, because you reused the group name <code>billing</code>."
           }
         ],
         hints: [
@@ -261,9 +261,9 @@ kbin kafka-consumer-groups.sh --bootstrap-server localhost:9092 \\
             note: "Some accounts now appear twice: count 3 in their old partition and count 2 in a new one (3, 4 or 5)."
           },
           {
-            text: "Make the reorder visible. Pick an account that moved and read only its new partition (replace 4 with the partition you saw).",
+            text: "Make the reorder visible. Pick an account that moved and read only its new partition (with these keys <code>acc-1</code> lands in partition 3; replace 3 if yours differs).",
             code: `kbin kafka-console-consumer.sh --bootstrap-server localhost:9092 \\
-  --topic ledger --partition 4 --offset earliest --timeout-ms 5000 \\
+  --topic ledger --partition 3 --offset earliest --timeout-ms 5000 \\
   --property print.key=true`,
             lang: "bash",
             note: "You see e4 and e5 with no trace of e1–e3. In a group, the member owning the new partition can apply e4 while the member owning the old partition is still behind on e3. Running producers also switch only after their next metadata refresh (<code>metadata.max.age.ms</code>, 5 minutes by default), so the change is not even instantaneous."
@@ -377,13 +377,12 @@ kbin kafka-consumer-groups.sh --bootstrap-server localhost:9092 \\
         num: 1, title: "Commit before or after processing: loss vs duplicates",
         goal: "Crash a Spring Kafka consumer at a chosen record and see that committing first loses the record while committing after processing delivers it twice.",
         setup: {
-          desc: "Kafka from week 17 running (start it again with the same <code>docker run</code> if needed) and the <code>kbin</code>/<code>kit</code> helpers defined. Create a Spring Boot 3.x project (start.spring.io or your IDE) with the dependency Spring for Apache Kafka (<code>org.springframework.kafka:spring-kafka</code>), Java 17 or newer.",
+          desc: "Same Kafka and helpers as week 17 (<code>./labs/lab.sh up kafka</code>; define <code>kbin</code>/<code>kit</code> in each terminal). Use the starter app in <code>labs/starter</code>, which already has spring-kafka and the bootstrap server. Put the classes in a new package under <code>com.banking.app</code> (the examples assume <code>com.banking.app.w18</code>) and the YAML in <code>labs/starter/src/main/resources/application-lab.yml</code>. Run it from the repository root with <code>./labs/lab.sh app kafka,lab</code> (Windows: <code>.\\labs\\lab.ps1 app \"kafka,lab\"</code>).",
           steps: [
             { text: "A topic with one partition keeps the output easy to follow:", code: `kbin kafka-topics.sh --bootstrap-server localhost:9092 \\
   --create --topic pay-commit --partitions 1 --replication-factor 1`, lang: "bash" },
-            { text: "<code>src/main/resources/application.yml</code> — the container commits only when the listener calls <code>acknowledge()</code>:", code: `spring:
+            { text: "<code>application-lab.yml</code> — the container commits only when the listener calls <code>acknowledge()</code>:", code: `spring:
   kafka:
-    bootstrap-servers: localhost:9092
     consumer:
       group-id: ledger
       auto-offset-reset: earliest
@@ -440,9 +439,10 @@ public class LedgerListener {
               ask: "Across both runs, which payments are printed as PROCESSED?",
               answer: "pay-1, pay-2, pay-4, pay-5. pay-3's offset was committed and then the JVM died before processing it; the second run starts after it. pay-3 is lost, silently: no error anywhere. This is at-most-once."
             },
-            code: `LAB_MODE=commit-first LAB_CRASHON=pay-3 ./mvnw spring-boot:run \\
+            code: `LAB_MODE=commit-first LAB_CRASHON=pay-3 ./labs/lab.sh app kafka,lab \\
   | grep -E 'PROCESSED|CRASH'
-LAB_MODE=commit-first ./mvnw spring-boot:run | grep -E 'PROCESSED|CRASH'`,
+LAB_MODE=commit-first ./labs/lab.sh app kafka,lab \\
+  | grep -E 'PROCESSED|CRASH'`,
             lang: "bash",
             note: "Stop the second run with Ctrl-C once it has printed pay-5."
           },
@@ -462,9 +462,10 @@ LAB_MODE=commit-first ./mvnw spring-boot:run | grep -E 'PROCESSED|CRASH'`,
             code: `printf 'pay-6\\npay-7\\npay-8\\npay-9\\npay-10\\n' | \\
   kbin kafka-console-producer.sh --bootstrap-server localhost:9092 \\
   --topic pay-commit
-LAB_MODE=commit-after LAB_CRASHON=pay-8 ./mvnw spring-boot:run \\
+LAB_MODE=commit-after LAB_CRASHON=pay-8 ./labs/lab.sh app kafka,lab \\
   | grep -E 'PROCESSED|CRASH'
-LAB_MODE=commit-after ./mvnw spring-boot:run | grep -E 'PROCESSED|CRASH'`,
+LAB_MODE=commit-after ./labs/lab.sh app kafka,lab \\
+  | grep -E 'PROCESSED|CRASH'`,
             lang: "bash"
           },
           {
@@ -494,29 +495,28 @@ ON CONFLICT DO NOTHING;`,
         hints: [
           { label: "The app reads nothing", body: "The group <code>ledger</code> may already be at the end. Describe it; reset with <code>--reset-offsets --to-earliest --execute</code> while the app is stopped." },
           { label: "Spring ack modes in one line each", body: "<code>BATCH</code> (default): commit after all records of a poll are processed. <code>RECORD</code>: after each record. <code>MANUAL</code> / <code>MANUAL_IMMEDIATE</code>: when you call <code>acknowledge()</code> (queued until the end of the batch vs committed at once)." },
-          { label: "No mvnw?", body: "Projects from start.spring.io include the Maven wrapper. Otherwise use <code>mvn spring-boot:run</code> with Maven installed, or run the packaged jar with <code>java -jar</code> and the same environment variables." }
+          { label: "Running without the lab kit", body: "From <code>labs/starter</code>: <code>./mvnw spring-boot:run -Dspring-boot.run.profiles=kafka,lab</code> with the same environment variables. In PowerShell set them first: <code>$env:LAB_MODE=\"commit-first\"</code>." }
         ]
       },
       {
         num: 2, title: "Poison message → dead-letter topic",
         goal: "Retry a failing record a bounded number of times, park it on a dead-letter topic, keep the partition moving, and handle records that cannot even be deserialized.",
         setup: {
-          desc: "Same Kafka and project. Replace the lab 1 listener and <code>application.yml</code> with the ones below (adjust <code>com.example.lab</code> to your package).",
+          desc: "Same Kafka and starter app. Delete the lab 1 listener, then replace <code>application-lab.yml</code> with the one below (adjust <code>com.banking.app.w18</code> if you used another package). Run with <code>./labs/lab.sh app kafka,lab</code>.",
           steps: [
-            { text: "Topics. The recoverer publishes to <code>&lt;topic&gt;.DLT</code>, to the same partition number as the original, so the DLT needs at least as many partitions:", code: `kbin kafka-topics.sh --bootstrap-server localhost:9092 \\
+            { text: "Topics. The recoverer publishes to <code>&lt;topic&gt;-dlt</code> (older Spring Kafka versions used <code>.DLT</code>), to the same partition number as the original, so the DLT needs at least as many partitions:", code: `kbin kafka-topics.sh --bootstrap-server localhost:9092 \\
   --create --topic payments-in --partitions 3 --replication-factor 1
 kbin kafka-topics.sh --bootstrap-server localhost:9092 \\
-  --create --topic payments-in.DLT --partitions 3 --replication-factor 1`, lang: "bash" },
+  --create --topic payments-in-dlt --partitions 3 --replication-factor 1`, lang: "bash" },
             { text: "<code>application.yml</code>: JSON values, wrapped in <code>ErrorHandlingDeserializer</code> so that bad bytes become an error the container can handle:", code: `spring:
   kafka:
-    bootstrap-servers: localhost:9092
     consumer:
       group-id: billing
       auto-offset-reset: earliest
       value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
       properties:
         "[spring.deserializer.value.delegate.class]": org.springframework.kafka.support.serializer.JsonDeserializer
-        "[spring.json.value.default.type]": com.example.lab.Payment
+        "[spring.json.value.default.type]": com.banking.app.w18.Payment
         "[spring.json.use.type.headers]": false
     producer:
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer`, lang: "yaml" },
@@ -558,16 +558,19 @@ public class KafkaErrorConfig {
             text: "Watch the application log.",
             predict: {
               ask: "With <code>FixedBackOff(1000, 2)</code>, how many times is p2 attempted, and when is p3 processed?",
-              answer: "Three attempts (the first try plus two retries) about a second apart, then the recoverer publishes p2 to payments-in.DLT and the container commits past it. Only then is p3 processed. p3 waited because these retries are blocking: same partition, same thread. Order is preserved, at the cost of stalling the partition during retries."
-            }
+              answer: "Three attempts (the first try plus two retries) about a second apart, then the recoverer publishes p2 to payments-in-dlt and the container commits past it. Only then is p3 processed. p3 waited because these retries are blocking: same partition, same thread. Order is preserved, at the cost of stalling the partition during retries."
+            },
+            note: "No stack trace appears during the retries: look for <code>Seeking to offset</code> lines about a second apart, then <code>PROCESSED</code> for p3."
           },
           {
             text: "Read the dead-letter topic with its headers.",
             code: `kbin kafka-console-consumer.sh --bootstrap-server localhost:9092 \\
-  --topic payments-in.DLT --from-beginning --timeout-ms 5000 \\
-  --property print.key=true --property print.headers=true`,
+  --topic payments-in-dlt --from-beginning --timeout-ms 5000 \\
+  --property print.key=true --property print.headers=true \\
+  | LC_ALL=C tr ',' '\\n' \\
+  | grep -aE 'kafka_dlt-(original-topic|exception-message)|acc-'`,
             lang: "bash",
-            note: "Headers such as <code>kafka_dlt-original-topic</code>, <code>kafka_dlt-original-partition</code>, <code>kafka_dlt-original-offset</code> and <code>kafka_dlt-exception-message</code> say where the record came from and why it failed: everything you need to inspect, fix and replay it later."
+            note: "Headers such as <code>kafka_dlt-original-topic</code>, <code>kafka_dlt-original-partition</code>, <code>kafka_dlt-original-offset</code> and <code>kafka_dlt-exception-message</code> say where the record came from and why it failed: everything you need to inspect, fix and replay it later. The filter is there because one header holds the whole stack trace (drop the last two lines to see everything); partition and offset headers are binary numbers, so they print as unreadable bytes. The key and value end the line after the last header."
           },
           {
             text: "Validation errors never succeed on retry, so do not retry them. Add one line to the error handler bean, restart, and send another invalid payment.",
@@ -600,7 +603,7 @@ public void on(Payment p) { /* ... */ }`,
         ],
         hints: [
           { label: "The DLT value looks encoded", body: "For a record that failed deserialization, the recoverer publishes the original bytes, and our template's JsonSerializer writes a byte array as a JSON (base64) string. In production give the recoverer a template whose serializer passes byte[] through, e.g. Spring's <code>DelegatingByTypeSerializer</code>." },
-          { label: "Publishing to the DLT fails", body: "Check that <code>payments-in.DLT</code> exists with at least as many partitions as <code>payments-in</code>: the default destination is the same partition number." },
+          { label: "The DLT is empty or has the wrong partitions", body: "The default destination is <code>payments-in-dlt</code>, same partition number. If you did not create it with at least as many partitions as <code>payments-in</code>, the broker auto-creates it with one partition, and the recoverer logs a WARN <code>Destination resolver returned non-existent partition</code> and lets the producer pick one." },
           { label: "Imports", body: "<code>org.springframework.kafka.listener.DefaultErrorHandler</code>, <code>org.springframework.kafka.listener.DeadLetterPublishingRecoverer</code>, <code>org.springframework.kafka.core.KafkaOperations</code>, <code>org.springframework.util.backoff.FixedBackOff</code>." }
         ]
       },
@@ -608,13 +611,12 @@ public void on(Payment p) { /* ... */ }`,
         num: 3, title: "Slow processing → rebalance loop",
         goal: "Make processing exceed max.poll.interval.ms, watch the consumer leave the group and reprocess the same records forever, then fix it.",
         setup: {
-          desc: "Same Kafka and project. Replace the listener and <code>application.yml</code> again.",
+          desc: "Same Kafka and starter app. Delete the lab 2 classes, then replace <code>application-lab.yml</code> again. Run with <code>./labs/lab.sh app kafka,lab</code>.",
           steps: [
             { code: `kbin kafka-topics.sh --bootstrap-server localhost:9092 \\
   --create --topic slow-jobs --partitions 1 --replication-factor 1`, lang: "bash" },
             { text: "Five records per poll and a 10-second budget between polls:", code: `spring:
   kafka:
-    bootstrap-servers: localhost:9092
     consumer:
       group-id: slow
       auto-offset-reset: earliest
@@ -655,7 +657,7 @@ public class SlowListener {
 kbin kafka-consumer-groups.sh --bootstrap-server localhost:9092 \\
   --describe --group slow`,
             lang: "bash",
-            note: "STATE keeps moving between Stable, Empty (the only member just left) and the rebalancing states, and LAG stays at 10. Constant rebalancing with flat lag is the signature of this bug."
+            note: "STATE keeps moving between Stable, Empty (the only member just left) and the rebalancing states, and nothing is ever committed: LOG-END-OFFSET stays 10 while CURRENT-OFFSET and LAG show <code>-</code> (if the group had committed before, LAG would sit flat). Constant rebalancing with flat lag is the signature of this bug."
           },
           {
             text: "Fix it by fitting a poll's work inside the budget: set <code>max-poll-records: 2</code> (2 × 3 s = 6 s < 10 s), restart, and watch jobs 1–10 complete once.",

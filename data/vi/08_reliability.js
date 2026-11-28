@@ -70,10 +70,10 @@ export default {
           title: "Dependency chập chờn: tự viết retry, retry storm, rồi circuit breaker",
           goal: "Tự viết retry với backoff, quan sát các retry đồng bộ dội vào một dependency đang hồi phục, sửa bằng jitter, rồi thêm circuit breaker của Resilience4j và xem nó mở và đóng.",
           setup: {
-            desc: "Dùng banking-app từ Tuần 3 (Spring Boot 3, Java 21). Cả \"service A\" (bên gọi) và \"service B\" (dependency chập chờn) nằm chung một app để lab gọn — HTTP call giữa chúng là thật. Tạo các class dưới đây trong <code>com.banking.app.reliability</code>, mỗi class một file.",
+            desc: "Dùng app mẫu trong <code>labs/starter</code> (Spring Boot 3.5, Java 17+). Cả \"service A\" (bên gọi) và \"service B\" (dependency chập chờn) nằm chung một app để lab gọn — HTTP call giữa chúng là thật. Tạo các class dưới đây trong <code>com.banking.app.reliability</code>, mỗi class một file.",
             steps: [
               { text: "Service B — một endpoint bạn có thể chuyển sang 503, đồng thời đếm số call tới trong mỗi bucket 100 ms:" },
-              { text: "Khởi động app (container Postgres từ Tuần 1 phải đang chạy, vì app kết nối lúc khởi động):" }
+              { text: "Từ thư mục gốc của repo, bật Postgres và Kafka rồi chạy app (xoá các listener tuần 18 trước; sau mỗi lần sửa code, Ctrl-C rồi chạy lại lệnh cuối). Windows: <code>.\\labs\\lab.ps1</code>, đặt <code>\"db,kafka\"</code> trong dấu nháy. Không có lab kit: tự chạy Postgres và Kafka, rồi <code>./mvnw spring-boot:run -Dspring-boot.run.profiles=db,kafka</code> trong <code>labs/starter</code>." }
             ]
           },
           explore: [
@@ -91,18 +91,18 @@ export default {
             },
             {
               text: "Khởi động lại app với jitter bật và lặp lại đúng các lệnh trên.",
-              note: "Cùng tổng số (~200 call — jitter không giảm số lần retry), nhưng các retry giờ trải ra nhiều bucket thay vì dồn thành đỉnh. Với một dependency đang hồi phục, chính các đỉnh mới đánh gục nó lần nữa; tải được dàn ra cho nó cơ hội sống lại. Muốn giảm tổng số, bạn cần retry budget hoặc breaker."
+              note: "Cùng tổng số (~200 call — jitter không giảm số lần retry), nhưng các retry giờ trải ra nhiều bucket thay vì dồn thành đỉnh. Với một dependency đang hồi phục, chính các đỉnh mới đánh gục nó lần nữa; tải được dàn ra cho nó cơ hội sống lại. Muốn giảm tổng số, bạn cần retry budget hoặc breaker. PowerShell: <code>$env:RETRY_JITTER=\"true\"</code>, rồi chạy lệnh app."
             },
             {
               text: "Cho B sống lại (<code>on=false</code>) và xác nhận một call thành công mà không cần retry. Rồi nghĩ xem vòng retry sẽ làm gì với <code>POST /payments</code> nếu read timeout xảy ra <i>sau khi</i> B đã charge thẻ.",
               note: "Timeout sau khi effect đã xảy ra cộng với một lần retry mù quáng bằng một bản trùng. Đó là lý do Lab 2 tồn tại: retry chỉ an toàn khi đặt trên idempotency."
             },
             {
-              text: "Thêm Resilience4j và AOP vào <code>pom.xml</code>, và cấu hình một breaker tên <code>flaky</code> trong <code>application.yml</code> (ở cấp trên cùng, cạnh <code>spring:</code>).",
+              text: "Thêm Resilience4j vào <code>labs/starter/pom.xml</code> (<code>spring-boot-starter-aop</code> đã có sẵn). Bước sau bạn cấu hình một breaker tên <code>flaky</code>, rồi khởi động lại app.",
               note: "Giá trị mặc định của Resilience4j được tính cho traffic production (cửa sổ 100 call, tối thiểu 100 call, open 60 s): trong lab bạn sẽ không bao giờ thấy breaker chuyển trạng thái. Cấu hình ở bước sau thu nhỏ chúng lại."
             },
             {
-              text: "Cấu hình breaker — cửa sổ đếm 10 call gần nhất, bắt đầu đánh giá sau 5 call, mở khi lỗi 50 % trong 5 s, rồi cho 3 trial call. 4xx không được tính là lỗi:"
+              text: "Cấu hình breaker — cửa sổ đếm 10 call gần nhất, bắt đầu đánh giá sau 5 call, mở khi lỗi 50 % trong 5 s, rồi cho 3 trial call. 4xx không được tính là lỗi. Dán vào cuối cùng của <code>application.yml</code>, kể cả dòng <code>---</code>: file được chia thành các phần theo profile, thiếu dòng ngăn cách thì khối này sẽ thuộc phần <code>obs</code>:"
             },
             {
               text: "Đặt remote call sau breaker trong một bean riêng (annotation hoạt động qua Spring proxy — self-invocation sẽ đi vòng qua nó, như ở Tuần 8), và thêm <code>GET /call-cb</code>, vẫn giữ retry có jitter của bạn nhưng dừng ngay khi breaker từ chối call.",
@@ -121,7 +121,7 @@ export default {
             }
           ],
           hints: [
-            { label: "Import cho CallerController", body: "<code>org.springframework.web.client.RestClient</code>, <code>RestClientException</code>, <code>HttpClientErrorException</code>, <code>org.springframework.http.client.SimpleClientHttpRequestFactory</code>, <code>org.springframework.beans.factory.annotation.Value</code>, <code>java.util.concurrent.ThreadLocalRandom</code>. <code>RestClient</code> cần Spring Boot 3.2+ (banking-app dùng 3.2.5)." },
+            { label: "Import cho CallerController", body: "<code>org.springframework.web.client.RestClient</code>, <code>RestClientException</code>, <code>HttpClientErrorException</code>, <code>org.springframework.http.client.SimpleClientHttpRequestFactory</code>, <code>org.springframework.beans.factory.annotation.Value</code>, <code>java.util.concurrent.ThreadLocalRandom</code>. <code>RestClient</code> cần Spring Boot 3.2+ (app mẫu dùng 3.5)." },
             { label: "Histogram của tôi chỉ có một bucket", body: "Kiểm tra B có thật sự đang chết không (<code>curl -i localhost:8080/flaky</code> → 503) và vòng retry có catch <code>RestClientException</code> không. 503 được ném ra dưới dạng <code>HttpServerErrorException</code>, là một <code>RestClientException</code>." },
             { label: "Breaker không bao giờ mở", body: "Annotation phải nằm trên một method public của một bean <i>khác</i> với bên gọi, <code>spring-boot-starter-aop</code> phải có trên classpath, và tên instance trong annotation phải khớp key YAML (<code>flaky</code>). Tìm <code>flaky</code> trong <code>/actuator/circuitbreakers</code>." },
             { label: "Bulkhead ở đâu?", body: "Resilience4j có <code>@Bulkhead(name = \"flaky\")</code> với <code>resilience4j.bulkhead.instances.flaky.max-concurrent-calls</code>. Thử với 5 call đồng thời khi B chậm: call thứ 6 bị từ chối ngay thay vì chiếm một thread của Tomcat." }
@@ -134,7 +134,7 @@ export default {
           setup: {
             desc: "Vẫn banking-app đó. Bạn sẽ dùng <code>JdbcTemplate</code> và <code>TransactionTemplate</code> (cả hai đều được auto-configure) — không dùng thư viện idempotency nào. Liquibase quản lý các bảng của app; các bảng cho lab này hãy tạo bằng tay.",
             steps: [
-              { text: "Mở psql trong container của Tuần 1:" },
+              { text: "Mở psql trên database của lab (không dùng kit: <code>docker exec -it pg-lab psql -U postgres</code>):" },
               { text: "Tạo các bảng. Primary key trên <code>(client_id, idem_key)</code> chính là toàn bộ mẹo:" },
               { text: "Kiểu dữ liệu cho body của request:" }
             ]
@@ -169,7 +169,7 @@ export default {
             },
             {
               text: "Crash giữa request: gửi một payment với key mới, và trong vòng 3 s kill JVM một cách cứng. Rồi xem dòng dữ liệu.",
-              note: "Dùng <code>kill -9</code>, không dùng Ctrl+C: với graceful shutdown, Spring sẽ để request đang chạy hoàn tất. Trong psql, key ở trạng thái IN_PROGRESS và không có dòng payment — transaction effect chưa từng bắt đầu. Trên Windows, dừng process trong Task Manager hoặc bằng <code>Stop-Process -Force</code>."
+              note: "Dùng <code>kill -9</code>, không dùng Ctrl+C: với graceful shutdown, Spring sẽ để request đang chạy hoàn tất. Trong psql, key ở trạng thái IN_PROGRESS và không có dòng payment — transaction effect chưa từng bắt đầu. Trên Windows, dừng process trong Task Manager hoặc bằng <code>Stop-Process -Force</code>. Terminal chạy app sẽ báo <code>BUILD FAILURE</code>: đó là do bị kill."
             },
             {
               text: "Khởi động lại app và retry với <code>$KEY2</code> ngay lập tức, rồi lại retry sau khi đã qua <code>locked_until</code>.",
@@ -196,11 +196,9 @@ export default {
           title: "Làm mất event bằng dual write, rồi sửa bằng outbox và inbox",
           goal: "Cho app commit một order rồi chết trước khi publish, thấy event mất vĩnh viễn, rồi thay dual write bằng transactional outbox + relay dùng SKIP LOCKED và làm consumer idempotent bằng bảng processed-message.",
           setup: {
-            desc: "Vẫn banking-app đó cộng với một Kafka một node. Bạn chỉ cần một producer, một listener và vài bảng.",
+            desc: "Vẫn app đó. Kafka đã chạy nếu bạn làm lab 1, app mẫu có sẵn spring-kafka và cấu hình; topic được tự tạo. Bạn chỉ cần một producer, một listener và vài bảng.",
             steps: [
-              { text: "Khởi động Kafka (KRaft, một node, tự tạo topic):" },
-              { text: "Thêm dependency (phiên bản do Spring Boot quản lý):" },
-              { text: "Thêm vào dưới key <code>spring:</code> đang có trong <code>application.yml</code>:" },
+              { text: "Đảm bảo cả hai service đang chạy, và mở psql bằng <code>./labs/lab.sh psql</code>:" },
               { text: "Tạo các bảng trong psql:" }
             ]
           },
@@ -209,7 +207,7 @@ export default {
               text: "Thêm endpoint dual write và một consumer ngây thơ. Message có dạng <code>&lt;messageId&gt;|&lt;orderId&gt;</code>. <code>?crash=true</code> dừng JVM đúng giữa COMMIT và publish."
             },
             {
-              text: "Chạy happy path trước, rồi tới crash. Sau crash, khởi động lại app và chờ vài giây cho consumer.",
+              text: "Chạy happy path trước, rồi tới crash. Sau crash, khởi động lại app và chờ khoảng 45 giây: consumer bị kill vẫn nằm trong group cho tới khi hết session timeout, sau đó consumer mới mới nhận message.",
               predict: {
                 ask: "Sau crash và khởi động lại: order có trong database không? Có message trong topic không? Có notification không?",
                 answer: "Order đã commit. Không có message và không có notification — mãi mãi. Sau khi khởi động lại, không gì trong hệ thống nhớ rằng còn nợ một event, nên không gì có thể retry nó. Đây là một sự bất nhất lặng lẽ, không phải một lỗi."
@@ -221,7 +219,7 @@ export default {
               note: "Thêm <code>@EnableScheduling</code> vào một class cấu hình. Giữ DB transaction mở trong lúc publish khiến các dòng bị lock, nên instance relay thứ hai sẽ bỏ qua chúng; cái giá là transaction kéo dài bằng thời gian gửi. CDC (ví dụ Debezium đọc WAL) bỏ được việc poll và transaction dài, đổi lại phải vận hành một connector."
             },
             {
-              text: "Tạo hai order qua <code>/orders</code>, rồi bật cờ crash của relay và tạo thêm một order. Khởi động lại app.",
+              text: "Tạo hai order qua <code>/orders</code>, rồi bật cờ crash của relay và tạo thêm một order. Khởi động lại app và lại chờ khoảng 45 giây.",
               predict: {
                 ask: "Sau khi khởi động lại, topic có bao nhiêu bản message của order cuối cùng, và consumer ngây thơ ghi bao nhiêu notification cho nó?",
                 answer: "Hai bản, hai notification. Relay đã publish, chết trước <code>UPDATE … sent_at</code>, transaction của nó rollback, nên sau khi khởi động lại dòng đó vẫn chưa gửi và được publish lần nữa. Outbox đảm bảo at-least-once — không mất, có thể trùng."

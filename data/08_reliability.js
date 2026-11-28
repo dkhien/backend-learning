@@ -76,7 +76,7 @@ export default {
         num: 1, title: "Flaky dependency: hand-written retry, retry storm, then a circuit breaker",
         goal: "Write retry with backoff yourself, watch synchronized retries hammer a recovering dependency, fix it with jitter, then add a Resilience4j circuit breaker and watch it open and close.",
         setup: {
-          desc: "Use the banking-app from Week 3 (Spring Boot 3, Java 21). Both \"service A\" (the caller) and \"service B\" (the flaky dependency) live in the same app to keep the lab small — the HTTP call between them is real. Create the classes below in <code>com.banking.app.reliability</code>, one per file.",
+          desc: "Use the starter app in <code>labs/starter</code> (Spring Boot 3.5, Java 17+). Both \"service A\" (the caller) and \"service B\" (the flaky dependency) live in the same app to keep the lab small — the HTTP call between them is real. Create the classes below in <code>com.banking.app.reliability</code>, one per file.",
           steps: [
             { text: "Service B — an endpoint you can switch to 503 that also counts how many calls arrive per 100 ms bucket:", lang: "java", code:
 `@RestController
@@ -110,9 +110,9 @@ public class FlakyController {
     return out;
   }
 }` },
-            { text: "Start the app (Postgres container from Week 1 must be running, because the app connects at startup):", lang: "bash", code:
-`docker start pg-lab
-./mvnw spring-boot:run` }
+            { text: "From the repository root, start Postgres and Kafka, then the app (delete week 18 listeners first; Ctrl-C and rerun the last command after each code change). Windows: <code>.\\labs\\lab.ps1</code>, quoting <code>\"db,kafka\"</code>. No lab kit: start your own Postgres and Kafka, then run <code>./mvnw spring-boot:run -Dspring-boot.run.profiles=db,kafka</code> in <code>labs/starter</code>.", lang: "bash", code:
+`./labs/lab.sh up db kafka
+./labs/lab.sh app db,kafka` }
           ]
         },
         explore: [
@@ -183,10 +183,9 @@ Invoke-RestMethod http://localhost:8080/flaky/hits | ConvertTo-Json` }
           {
             text: "Restart the app with jitter enabled and repeat the same commands.",
             code:
-`./mvnw spring-boot:run \\
-  -Dspring-boot.run.arguments=--retry.jitter=true`,
+`RETRY_JITTER=true ./labs/lab.sh app db,kafka`,
             lang: "bash",
-            note: "Same total (~200 calls — jitter does not reduce the number of retries), but the retries now spread across many buckets instead of landing as spikes. Against a dependency that is recovering, spikes are what knock it over again; a spread-out load lets it come back. To reduce the total, you need a retry budget or a breaker."
+            note: "Same total (~200 calls — jitter does not reduce the number of retries), but the retries now spread across many buckets instead of landing as spikes. Against a dependency that is recovering, spikes are what knock it over again; a spread-out load lets it come back. To reduce the total, you need a retry budget or a breaker. PowerShell: <code>$env:RETRY_JITTER=\"true\"</code>, then the app command."
           },
           {
             text: "Bring B back (<code>on=false</code>) and confirm one call succeeds without retries. Then think about what the retry loop would do to <code>POST /payments</code> if the read timeout fired <i>after</i> B had already charged the card.",
@@ -196,24 +195,21 @@ curl -s localhost:8080/call; echo`,
             note: "A timeout after the effect happened plus a blind retry equals a duplicate. That is why Lab 2 exists: retry is only safe on top of idempotency."
           },
           {
-            text: "Add Resilience4j and AOP to <code>pom.xml</code>, and configure a breaker named <code>flaky</code> in <code>application.yml</code> (top level, next to <code>spring:</code>).",
+            text: "Add Resilience4j to <code>labs/starter/pom.xml</code> (<code>spring-boot-starter-aop</code> is already there). You will configure a breaker named <code>flaky</code> in the next step, then restart the app.",
             code:
 `<dependency>
   <groupId>io.github.resilience4j</groupId>
   <artifactId>resilience4j-spring-boot3</artifactId>
   <version>2.2.0</version>
-</dependency>
-<dependency>
-  <groupId>org.springframework.boot</groupId>
-  <artifactId>spring-boot-starter-aop</artifactId>
 </dependency>`,
             lang: "yaml",
             note: "Resilience4j's defaults are sized for production traffic (window 100 calls, minimum 100 calls, 60 s open): you would never see the breaker move in a lab. The config in the next step shrinks them."
           },
           {
-            text: "Breaker configuration — a count-based window of the last 10 calls, evaluated after 5, opening at 50 % failures for 5 s, then allowing 3 trial calls. 4xx do not count as failures:",
+            text: "Breaker configuration — a count-based window of the last 10 calls, evaluated after 5, opening at 50 % failures for 5 s, then allowing 3 trial calls. 4xx do not count as failures. Append it at the very end of <code>application.yml</code>, including the <code>---</code> line: the file is split into profile sections, and without the separator the block would belong to the <code>obs</code> section:",
             code:
-`resilience4j:
+`---
+resilience4j:
   circuitbreaker:
     instances:
       flaky:
@@ -290,7 +286,7 @@ curl -s localhost:8080/actuator/circuitbreakerevents/flaky; echo`,
           }
         ],
         hints: [
-          { label: "Imports for CallerController", body: "<code>org.springframework.web.client.RestClient</code>, <code>RestClientException</code>, <code>HttpClientErrorException</code>, <code>org.springframework.http.client.SimpleClientHttpRequestFactory</code>, <code>org.springframework.beans.factory.annotation.Value</code>, <code>java.util.concurrent.ThreadLocalRandom</code>. <code>RestClient</code> needs Spring Boot 3.2+ (the banking-app uses 3.2.5)." },
+          { label: "Imports for CallerController", body: "<code>org.springframework.web.client.RestClient</code>, <code>RestClientException</code>, <code>HttpClientErrorException</code>, <code>org.springframework.http.client.SimpleClientHttpRequestFactory</code>, <code>org.springframework.beans.factory.annotation.Value</code>, <code>java.util.concurrent.ThreadLocalRandom</code>. <code>RestClient</code> needs Spring Boot 3.2+ (the starter uses 3.5)." },
           { label: "My histogram shows only one bucket", body: "Check that B is actually down (<code>curl -i localhost:8080/flaky</code> → 503) and that the retry catches <code>RestClientException</code>. A 503 is thrown as <code>HttpServerErrorException</code>, which is a <code>RestClientException</code>." },
           { label: "The breaker never opens", body: "The annotation must be on a public method of a <i>different</i> bean than the caller, <code>spring-boot-starter-aop</code> must be on the classpath, and the instance name in the annotation must match the YAML key (<code>flaky</code>). Look for <code>flaky</code> in <code>/actuator/circuitbreakers</code>." },
           { label: "Where is the bulkhead?", body: "Resilience4j has <code>@Bulkhead(name = \"flaky\")</code> with <code>resilience4j.bulkhead.instances.flaky.max-concurrent-calls</code>. Try it with 5 concurrent calls while B is slow: the 6th is rejected immediately instead of taking a Tomcat thread." }
@@ -303,7 +299,7 @@ curl -s localhost:8080/actuator/circuitbreakerevents/flaky; echo`,
         setup: {
           desc: "Same banking-app. You will use <code>JdbcTemplate</code> and <code>TransactionTemplate</code> (both auto-configured) — no idempotency library. Liquibase manages the app's own tables; create these lab tables by hand.",
           steps: [
-            { text: "Open psql in the Week 1 container:", lang: "bash", code: `docker exec -it pg-lab psql -U postgres` },
+            { text: "Open psql on the lab database (without the kit: <code>docker exec -it pg-lab psql -U postgres</code>):", lang: "bash", code: `./labs/lab.sh psql` },
             { text: "Create the tables. The primary key on <code>(client_id, idem_key)</code> is the whole trick:", lang: "sql", code:
 `CREATE TABLE idempotency_keys (
   client_id     text        NOT NULL,
@@ -489,10 +485,10 @@ curl -s -X POST localhost:8080/payments \\
   -H "Content-Type: application/json" \\
   -d '{"amount":50,"toAccount":"ACC-3"}' &
 sleep 1
-pkill -9 -f banking-app
+pkill -9 -f BankingAppApplication
 echo "$KEY2"`,
             lang: "bash",
-            note: "Use <code>kill -9</code>, not Ctrl+C: with graceful shutdown Spring would let the in-flight request finish. In psql the key is IN_PROGRESS and there is no payment row — the effect transaction never started. On Windows, stop the process from Task Manager or with <code>Stop-Process -Force</code>."
+            note: "Use <code>kill -9</code>, not Ctrl+C: with graceful shutdown Spring would let the in-flight request finish. In psql the key is IN_PROGRESS and there is no payment row — the effect transaction never started. On Windows, stop the process from Task Manager or with <code>Stop-Process -Force</code>. The app terminal then reports <code>BUILD FAILURE</code>; that is the kill."
           },
           {
             text: "Restart the app and retry with <code>$KEY2</code> immediately, then again after <code>locked_until</code> has passed.",
@@ -533,19 +529,9 @@ public void purgeOldKeys() {
         num: 3, title: "Lose an event with a dual write, then fix it with an outbox and an inbox",
         goal: "Make the app commit an order and die before publishing, see that the event is gone for good, then replace the dual write with a transactional outbox + SKIP LOCKED relay and make the consumer idempotent with a processed-message table.",
         setup: {
-          desc: "Same banking-app plus a single-node Kafka. You only need a producer, one listener and a few tables.",
+          desc: "Same app. Kafka is already running if you did lab 1, and the starter already has spring-kafka and its settings; topics are auto-created. You only need a producer, one listener and a few tables.",
           steps: [
-            { text: "Start Kafka (KRaft, single node, auto-creates topics):", lang: "bash", code: `docker run -d --name kafka-lab -p 9092:9092 apache/kafka:3.8.0` },
-            { text: "Add the dependency (version managed by Spring Boot):", lang: "yaml", code:
-`<dependency>
-  <groupId>org.springframework.kafka</groupId>
-  <artifactId>spring-kafka</artifactId>
-</dependency>` },
-            { text: "Add under the existing <code>spring:</code> key in <code>application.yml</code>:", lang: "yaml", code:
-`  kafka:
-    bootstrap-servers: localhost:9092
-    consumer:
-      auto-offset-reset: earliest` },
+            { text: "Make sure both services are up, and open psql with <code>./labs/lab.sh psql</code>:", lang: "bash", code: `./labs/lab.sh up db kafka` },
             { text: "Create the tables in psql:", lang: "sql", code:
 `CREATE TABLE orders (
   id         bigserial PRIMARY KEY,
@@ -617,7 +603,7 @@ public class Notifier {
 }`
           },
           {
-            text: "Happy path first, then the crash. After the crash, restart the app and wait a few seconds for the consumer.",
+            text: "Happy path first, then the crash. After the crash, restart the app and wait about 45 seconds: the killed consumer stays in the group until its session timeout expires, and only then does the new one get messages.",
             predict: {
               ask: "After the crash and a restart: is the order in the database? Is there a message in the topic? A notification?",
               answer: "The order is committed. There is no message and no notification — ever. After the restart nothing in the system remembers that an event was owed, so nothing can retry it. This is a silent inconsistency, not an error."
@@ -625,7 +611,7 @@ public class Notifier {
             code:
 `curl -s -X POST "localhost:8080/orders/dual?amount=10"; echo
 curl -s -X POST "localhost:8080/orders/dual?amount=20&crash=true"
-./mvnw spring-boot:run`,
+./labs/lab.sh app db,kafka`,
             lang: "bash",
             note: "Compare <code>SELECT id FROM orders;</code> with <code>SELECT order_id FROM notifications;</code> and with the topic: <code>docker exec kafka-lab /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --from-beginning --timeout-ms 5000</code>. Moving the publish before the commit only swaps the bug: then a crash before COMMIT publishes an event for an order that never existed."
           },
@@ -685,7 +671,7 @@ public class OutboxRelay {
             note: "Add <code>@EnableScheduling</code> to a configuration class. Holding the DB transaction open while publishing keeps the rows locked so a second relay instance skips them; the cost is a transaction that lasts as long as the sends. CDC (e.g. Debezium reading the WAL) removes the polling and the long transaction, at the price of running a connector."
           },
           {
-            text: "Create two orders through <code>/orders</code>, then arm the relay crash and create one more. Restart the app.",
+            text: "Create two orders through <code>/orders</code>, then arm the relay crash and create one more. Restart the app and wait about 45 seconds again.",
             predict: {
               ask: "After the restart, how many copies of the last order's message are in the topic, and how many notifications does the naive consumer write for it?",
               answer: "Two copies, two notifications. The relay published, died before <code>UPDATE … sent_at</code>, its transaction rolled back, so after the restart the row was still unsent and got published again. The outbox guarantees at-least-once — no loss, possible duplicates."
@@ -695,7 +681,7 @@ public class OutboxRelay {
 curl -s -X POST "localhost:8080/orders?amount=40"; echo
 curl -s -X POST localhost:8080/outbox/crash-next
 curl -s -X POST "localhost:8080/orders?amount=50"; echo
-./mvnw spring-boot:run`,
+./labs/lab.sh app db,kafka`,
             lang: "bash",
             note: "Check: <code>SELECT order_id, count(*) FROM notifications GROUP BY order_id ORDER BY order_id;</code>"
           },

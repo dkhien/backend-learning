@@ -49,11 +49,11 @@ export default {
         title: "Log: offset, bookmark và replay",
         goal: "Ghi vào một topic một partition, đọc nó bằng một consumer group, xem committed offset và lag, rồi tua group về đầu để replay toàn bộ.",
         setup: {
-          desc: "Kafka một node ở chế độ KRaft (một process vừa là broker vừa là controller) dùng image chính thức <code>apache/kafka</code>. Lệnh dành cho bash hoặc zsh; trên Windows dùng WSL hoặc Git Bash.",
+          desc: "Kafka một node ở chế độ KRaft (một process vừa là broker vừa là controller) dùng image chính thức <code>apache/kafka</code>, khởi động bằng lab kit (chạy từ thư mục gốc của repo). Lệnh dành cho bash hoặc zsh; trên Windows dùng WSL hoặc Git Bash (kit cũng có <code>.\\labs\\lab.ps1</code>). Không có lab kit? <code>docker run -d --name kafka-lab -p 9092:9092 apache/kafka:4.0.0</code>",
           steps: [
-            { text: "Khởi động Kafka. Config mặc định của image lắng nghe ở <code>localhost:9092</code>, và nhờ map port nên từ máy host cũng kết nối được." },
+            { text: "Khởi động Kafka. Lệnh trả về khi broker đã healthy; broker lắng nghe ở <code>localhost:9092</code>." },
             { text: "Hai hàm tiện ích giúp lệnh ngắn gọn: <code>kbin</code> cho phép pipe dữ liệu vào tool, <code>kit</code> chạy tương tác để Ctrl-C tới được tool. Định nghĩa chúng trong mọi terminal bạn mở." },
-            { text: "Chờ khoảng mười giây rồi kiểm tra broker đã trả lời (không in gì nghĩa là đã chạy và chưa có topic nào):" }
+            { text: "Kiểm tra broker đã trả lời (không in gì nghĩa là đã chạy và chưa có topic nào):" }
           ]
         },
         explore: [
@@ -64,7 +64,7 @@ export default {
           { text: "Ghi thêm năm message." },
           {
             text: "Đọc toàn bộ log, in offset của từng message. Sau đó chạy lại y hệt lệnh đó lần thứ hai.",
-            note: "Cả hai lần đều thấy offset 0–4: đọc không xóa gì cả. Khi không có <code>--group</code>, tool dùng một group dùng một lần và không commit gì, nên lần nào cũng bắt đầu từ đầu."
+            note: "Cả hai lần đều thấy offset 0–4: đọc không xóa gì cả. Khi không có <code>--group</code>, tool dùng một group dùng một lần và không commit gì, nên lần nào cũng bắt đầu từ đầu. Khi <code>--timeout-ms</code> kết thúc console consumer, Kafka 4.0 in <code>ERROR ... TimeoutException</code> trước dòng đếm message: ở đây đó là cách thoát bình thường, không phải lỗi."
           },
           {
             text: "Giờ đọc với tư cách consumer group <code>billing</code>. Chạy lệnh hai lần.",
@@ -99,7 +99,7 @@ export default {
         title: "Key, partition và cách consumer group chia partition",
         goal: "Thấy rằng cùng key thì chung partition, message không key thì không, và cách một group chia ba partition cho một, ba và năm consumer.",
         setup: {
-          desc: "Kafka từ lab 1 vẫn chạy, các hàm tiện ích đã định nghĩa. Phần consumer group cần ba hoặc bốn terminal.",
+          desc: "Kafka từ lab 1 vẫn chạy, các hàm tiện ích đã định nghĩa. Phần consumer group cần tối đa sáu terminal (năm consumer và một terminal để describe).",
           steps: [
             { text: "Tạo một topic có ba partition:" }
           ]
@@ -133,7 +133,7 @@ export default {
           },
           {
             text: "Dừng một consumer đang có partition bằng Ctrl-C và describe group ngay lập tức.",
-            note: "Rebalance chuyển partition của nó sang thành viên khác, thành viên này tiếp tục từ committed offset. Tắt sạch sẽ thì rời group ngay; process bị crash chỉ bị phát hiện sau <code>session.timeout.ms</code> (mặc định 45 s từ Kafka 3.0), và partition của nó không ai đọc cho đến lúc đó."
+            note: "Rebalance chuyển partition của nó sang thành viên khác, thành viên này tiếp tục từ committed offset. Tắt sạch sẽ thì rời group ngay; process bị crash chỉ bị phát hiện sau <code>session.timeout.ms</code> (mặc định 45 s từ Kafka 3.0), và partition của nó không ai đọc cho đến lúc đó. Output describe có thể còn liệt kê <code>payments</code> không có member: đó là offset đã commit của lab 1, vì bạn dùng lại tên group <code>billing</code>."
           }
         ],
         hints: [
@@ -167,7 +167,7 @@ export default {
             note: "Một số account giờ xuất hiện hai lần: đếm 3 ở partition cũ và đếm 2 ở một partition mới (3, 4 hoặc 5)."
           },
           {
-            text: "Làm cho việc sai thứ tự hiện ra. Chọn một account đã bị chuyển và chỉ đọc partition mới của nó (thay 4 bằng partition bạn thấy).",
+            text: "Làm cho việc sai thứ tự hiện ra. Chọn một account đã bị chuyển và chỉ đọc partition mới của nó (với bộ key này <code>acc-1</code> sang partition 3; nếu của bạn khác thì thay số 3).",
             note: "Bạn thấy e4 và e5 mà không có dấu vết của e1–e3. Trong một group, thành viên giữ partition mới có thể áp dụng e4 trong khi thành viên giữ partition cũ còn đang chậm ở e3. Producer đang chạy cũng chỉ đổi sau lần refresh metadata tiếp theo (<code>metadata.max.age.ms</code>, mặc định 5 phút), nên thay đổi thậm chí không diễn ra tức thì."
           },
           {
@@ -275,10 +275,10 @@ export default {
         title: "Commit trước hay sau khi xử lý: mất message hay trùng message",
         goal: "Làm crash một Spring Kafka consumer tại một record chọn trước và thấy rằng commit trước thì mất record, còn commit sau khi xử lý thì record được giao hai lần.",
         setup: {
-          desc: "Kafka từ tuần 17 đang chạy (nếu cần thì chạy lại bằng cùng lệnh <code>docker run</code>) và đã định nghĩa các hàm <code>kbin</code>/<code>kit</code>. Tạo một project Spring Boot 3.x (start.spring.io hoặc IDE) với dependency Spring for Apache Kafka (<code>org.springframework.kafka:spring-kafka</code>), Java 17 trở lên.",
+          desc: "Vẫn Kafka và các hàm tiện ích của tuần 17 (<code>./labs/lab.sh up kafka</code>; định nghĩa <code>kbin</code>/<code>kit</code> trong mỗi terminal). Dùng app mẫu trong <code>labs/starter</code>, đã có sẵn spring-kafka và bootstrap server. Đặt các class vào một package mới dưới <code>com.banking.app</code> (ví dụ ở đây giả định <code>com.banking.app.w18</code>) và YAML vào <code>labs/starter/src/main/resources/application-lab.yml</code>. Chạy từ thư mục gốc của repo bằng <code>./labs/lab.sh app kafka,lab</code> (Windows: <code>.\\labs\\lab.ps1 app \"kafka,lab\"</code>).",
           steps: [
             { text: "Một topic một partition giúp output dễ theo dõi:" },
-            { text: "<code>src/main/resources/application.yml</code> — container chỉ commit khi listener gọi <code>acknowledge()</code>:" },
+            { text: "<code>application-lab.yml</code> — container chỉ commit khi listener gọi <code>acknowledge()</code>:" },
             { text: "Listener. <code>Runtime.halt</code> giết JVM mà không chạy shutdown hook, giống <code>kill -9</code>, nên không có gì kịp commit trên đường thoát:" }
           ]
         },
@@ -318,16 +318,16 @@ export default {
         hints: [
           { label: "App không đọc được gì", body: "Có thể group <code>ledger</code> đã ở cuối log. Describe nó; reset bằng <code>--reset-offsets --to-earliest --execute</code> trong lúc app đang dừng." },
           { label: "Các ack mode của Spring, mỗi cái một dòng", body: "<code>BATCH</code> (mặc định): commit sau khi xử lý xong mọi record của một lần poll. <code>RECORD</code>: sau mỗi record. <code>MANUAL</code> / <code>MANUAL_IMMEDIATE</code>: khi bạn gọi <code>acknowledge()</code> (xếp hàng tới cuối batch so với commit ngay lập tức)." },
-          { label: "Không có mvnw?", body: "Project tạo từ start.spring.io có sẵn Maven wrapper. Nếu không, dùng <code>mvn spring-boot:run</code> với Maven đã cài, hoặc chạy jar đã đóng gói bằng <code>java -jar</code> với cùng các biến môi trường." }
+          { label: "Chạy không cần lab kit", body: "Trong <code>labs/starter</code>: <code>./mvnw spring-boot:run -Dspring-boot.run.profiles=kafka,lab</code> với cùng các biến môi trường. Trong PowerShell hãy đặt trước: <code>$env:LAB_MODE=\"commit-first\"</code>." }
         ]
       },
       {
         title: "Poison message → đưa sang dead-letter topic",
         goal: "Retry một record lỗi với số lần giới hạn, cất nó vào dead-letter topic, giữ cho partition tiếp tục chạy, và xử lý cả những record không thể deserialize.",
         setup: {
-          desc: "Cùng Kafka và project. Thay listener và <code>application.yml</code> của lab 1 bằng các file dưới đây (đổi <code>com.example.lab</code> theo package của bạn).",
+          desc: "Vẫn Kafka và app mẫu đó. Xoá listener của lab 1, rồi thay <code>application-lab.yml</code> bằng file dưới đây (đổi <code>com.banking.app.w18</code> nếu bạn dùng package khác). Chạy bằng <code>./labs/lab.sh app kafka,lab</code>.",
           steps: [
-            { text: "Các topic. Recoverer publish sang <code>&lt;topic&gt;.DLT</code>, vào cùng số partition với record gốc, nên DLT cần ít nhất bằng ấy partition:" },
+            { text: "Các topic. Recoverer publish sang <code>&lt;topic&gt;-dlt</code> (Spring Kafka đời cũ dùng <code>.DLT</code>), vào cùng số partition với record gốc, nên DLT cần ít nhất bằng ấy partition:" },
             { text: "<code>application.yml</code>: value dạng JSON, được bọc trong <code>ErrorHandlingDeserializer</code> để byte hỏng biến thành một lỗi mà container xử lý được:" },
             { text: "Payload, listener và error handler. Spring Boot tự gắn bean <code>CommonErrorHandler</code> vào listener container factory mà nó auto-configure:" }
           ]
@@ -338,12 +338,13 @@ export default {
             text: "Theo dõi log của ứng dụng.",
             predict: {
               ask: "Với <code>FixedBackOff(1000, 2)</code>, p2 được thử bao nhiêu lần, và khi nào p3 được xử lý?",
-              answer: "Ba lần (lần đầu cộng hai lần retry) cách nhau khoảng một giây, rồi recoverer publish p2 sang payments-in.DLT và container commit vượt qua nó. Chỉ khi đó p3 mới được xử lý. p3 phải chờ vì các retry này là retry chặn: cùng partition, cùng thread. Thứ tự được giữ, đổi lại partition bị đứng trong lúc retry."
-            }
+              answer: "Ba lần (lần đầu cộng hai lần retry) cách nhau khoảng một giây, rồi recoverer publish p2 sang payments-in-dlt và container commit vượt qua nó. Chỉ khi đó p3 mới được xử lý. p3 phải chờ vì các retry này là retry chặn: cùng partition, cùng thread. Thứ tự được giữ, đổi lại partition bị đứng trong lúc retry."
+            },
+            note: "Trong lúc retry không có stack trace nào: hãy tìm các dòng <code>Seeking to offset</code> cách nhau khoảng một giây, rồi dòng <code>PROCESSED</code> của p3."
           },
           {
             text: "Đọc dead-letter topic kèm header.",
-            note: "Các header như <code>kafka_dlt-original-topic</code>, <code>kafka_dlt-original-partition</code>, <code>kafka_dlt-original-offset</code> và <code>kafka_dlt-exception-message</code> cho biết record đến từ đâu và vì sao lỗi: đủ mọi thứ để xem xét, sửa và replay sau này."
+            note: "Các header như <code>kafka_dlt-original-topic</code>, <code>kafka_dlt-original-partition</code>, <code>kafka_dlt-original-offset</code> và <code>kafka_dlt-exception-message</code> cho biết record đến từ đâu và vì sao lỗi: đủ mọi thứ để xem xét, sửa và replay sau này. Có bộ lọc vì một header chứa cả stack trace (bỏ hai dòng cuối để xem toàn bộ); header partition và offset là số nhị phân nên in ra thành byte không đọc được. Key và value nằm cuối dòng, sau header cuối cùng."
           },
           {
             text: "Lỗi validation không bao giờ thành công khi retry, vậy thì đừng retry chúng. Thêm một dòng vào bean error handler, khởi động lại, và gửi thêm một giao dịch không hợp lệ.",
@@ -363,7 +364,7 @@ export default {
         ],
         hints: [
           { label: "Value trong DLT trông như bị mã hóa", body: "Với record lỗi deserialize, recoverer publish byte gốc, và JsonSerializer của template ghi mảng byte thành một chuỗi JSON (base64). Trên production, hãy đưa cho recoverer một template có serializer để nguyên byte[], ví dụ <code>DelegatingByTypeSerializer</code> của Spring." },
-          { label: "Publish sang DLT bị lỗi", body: "Kiểm tra <code>payments-in.DLT</code> đã tồn tại và có ít nhất bằng số partition của <code>payments-in</code>: đích mặc định là cùng số partition." },
+          { label: "DLT trống hoặc sai số partition", body: "Đích mặc định là <code>payments-in-dlt</code>, cùng số partition. Nếu bạn không tạo nó với ít nhất bằng số partition của <code>payments-in</code>, broker tự tạo nó với một partition, recoverer log một WARN <code>Destination resolver returned non-existent partition</code> và để producer tự chọn partition." },
           { label: "Các import", body: "Cần import: <code>org.springframework.kafka.listener.DefaultErrorHandler</code>, <code>org.springframework.kafka.listener.DeadLetterPublishingRecoverer</code>, <code>org.springframework.kafka.core.KafkaOperations</code>, <code>org.springframework.util.backoff.FixedBackOff</code>." }
         ]
       },
@@ -371,7 +372,7 @@ export default {
         title: "Xử lý chậm → vòng lặp rebalance",
         goal: "Làm cho việc xử lý vượt quá max.poll.interval.ms, quan sát consumer rời group và xử lý lại cùng các record mãi mãi, rồi sửa nó.",
         setup: {
-          desc: "Cùng Kafka và project. Thay listener và <code>application.yml</code> một lần nữa.",
+          desc: "Vẫn Kafka và app mẫu đó. Xoá các class của lab 2, rồi thay <code>application-lab.yml</code> một lần nữa. Chạy bằng <code>./labs/lab.sh app kafka,lab</code>.",
           steps: [
             {},
             { text: "Năm record mỗi lần poll và ngân sách 10 giây giữa hai lần poll:" },
@@ -389,7 +390,7 @@ export default {
           },
           {
             text: "Nhìn group từ phía Kafka trong lúc vòng lặp đang chạy. Lặp lại các lệnh vài lần.",
-            note: "STATE liên tục chuyển giữa Stable, Empty (thành viên duy nhất vừa rời đi) và các trạng thái rebalance, còn LAG đứng yên ở 10. Rebalance liên tục mà lag không giảm là dấu hiệu nhận biết của lỗi này."
+            note: "STATE liên tục chuyển giữa Stable, Empty (thành viên duy nhất vừa rời đi) và các trạng thái rebalance, và không có gì được commit: LOG-END-OFFSET đứng ở 10 còn CURRENT-OFFSET và LAG hiện <code>-</code> (nếu group từng commit, LAG sẽ đứng yên). Rebalance liên tục mà lag không giảm là dấu hiệu nhận biết của lỗi này."
           },
           {
             text: "Sửa bằng cách cho khối lượng việc của một lần poll nằm trong ngân sách: đặt <code>max-poll-records: 2</code> (2 × 3 s = 6 s < 10 s), khởi động lại, và xem job 1–10 hoàn tất đúng một lần.",
