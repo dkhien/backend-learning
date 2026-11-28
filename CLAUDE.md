@@ -115,14 +115,34 @@ Run `npm test` and `node build.js` after any change to `i18n.js`, `cards.js`,
 
 Inline tooltip markup `<span class="term" data-def="definition">word</span>` works only in raw-HTML fields (story, intuition, term def, qa, predict, lab text/note, etc.). In escaped fields (title, subtitle, lab title/goal, checklist, ref fields, term/analogy names) it is shown literally.
 
-### Week render order
+### Week layout (renderer.js `weekHTML`)
 
-header → objectives → **story** → **intuition** → **viz slots** (`week.viz`) →
-legacy `diagram` → **terms** → **ddiaFoundations** → setup → labs →
-**Go deeper** (legacy `ddia` callout + refs) → **Recall** (`qa`) → checklist.
+Built for short attention spans: one concept per unit, learner-paced, reveal on demand.
 
-The legacy `ddia` callout now comes after the labs. Weeks without ladder blocks
-render exactly as before (backward compatible).
+- **Header** (compact): `num · module`, title, subtitle, one time chip (`hours`),
+  optional badge, and a collapsed `<details>` **Goals** (objectives + tags).
+- **Sticky tab bar**: ① Understand · ② Do the lab · ③ Review (`role="tablist"`,
+  arrow/Home/End keys). Active tab is remembered per week **in memory only**
+  (`UI_STATE`); `#week-id` deep links and sidebar clicks always open tab ①.
+- **① Understand**: `story` as one highlighted line → `intuition` card with a
+  "Where the analogy breaks" tap-to-reveal chip → `viz` slots → legacy `diagram`
+  (+ `vizMap` viz) → `.wk-legacy-anchor` (legacy `multiViz` mount here) → `terms`
+  as tappable chips (one definition open at a time) → `ddiaFoundations` as a
+  collapsed "Why this matters (DDIA …)" `<details>`.
+- **② Do the lab**: week `setup` (collapsible, open) → labs as an accordion (first
+  open, one at a time; header = number, title, goal, "n steps"). Inside a lab:
+  lab `setup` (collapsible; open only for lab 1 when there is no week setup) →
+  **stepper** showing ONE explore step (text → predict → code → note) with progress
+  dots, Back / "Done, next ▸" and a "Show all steps" toggle → hints / solution
+  (collapsed). The last step shows "Open the next lab ▸" or "Go to ③ Review ▸".
+- **③ Review**: `qa` as one-at-a-time flip cards (Show answer, Prev/Next,
+  counter) → checklist (ids `<week>-c<i>`, `pe-v3`; counted even in hidden tabs) →
+  References (compact list) → legacy `ddia` collapsed under "Go deeper".
+
+Weeks without ladder blocks still render (backward compatible). Interaction
+functions: `weekTab(wid,i)`, `labToggle(wid,li)`, `stepGo(wid,li,±1)`, `stepTo`,
+`stepAll`, `termChip(wid,i)`, `qaShow(wid)`, `qaGo(wid,±1)`. Renderer-only UI
+strings live in `RENDER_UI` (en/vi) at the top of `renderer.js`.
 
 ### Lab object schema
 
@@ -132,7 +152,7 @@ render exactly as before (backward compatible).
   title: "Lab title",
   goal: "One sentence — what the student achieves by the end.",
   optional: true,           // omit if not optional
-  setup: {                  // per-lab setup block (boilerplate, always shown)
+  setup: {                  // per-lab setup block (collapsible, shown above the stepper)
     desc: "Context sentence",
     steps: [
       { text: "Optional label", code: `...`, lang: "bash" },
@@ -249,6 +269,29 @@ grep -n 'id: "db-w3"' data/01_db.js
   visualisation" notice).
 - Any user-visible text in a simulation must use `t()` (add keys to both `en` and
   `vi` in `I18N_UI`).
+- **Guidance helpers in `viz/_common.js`** (rules: `docs/superpowers/guides/visual-guide.md`):
+  - `vzShell(title, bodyHTML, tryText, expectText)` — frame: one-line "▶ Try", Expect
+    hidden in a "What should I see?" disclosure, empty `.vz-steps` / `.vz-next` slots
+    above the stage, caption below.
+  - `vzControls({play, step, speed})` — speed buttons sit behind a small ⚙ disclosure.
+  - `vzNext(el, html)` — sets the prominent "Next: …" line above the stage ('' hides it).
+    Call it after every click so the learner always knows the single next action.
+  - `vzSteps(el, labels, activeIdx)` / pure `vzStepsHTML(labels, activeIdx)` — numbered
+    step strip, current highlighted, earlier ones ticked.
+  - `vzPrimary(el, buttonOrSelector)` — marks the one recommended button (`.vz-primary`,
+    pulses) and clears the previous one.
+  - `vzFlash(elementOrSelector, root?)` — brief highlight on what just changed.
+  - `vzAutoplay(el, steps, opts)` — `steps = [{run(), caption?, ms?}]`,
+    `opts = {ms=1700, delay=600, reset(), onStop(i, finished), next, replay=true}`;
+    plays once when the viz first scrolls into view, stops instantly on any
+    click/tap/key inside `el`, pauses off-screen, ends when `el` is disconnected,
+    skips autoplay under `prefers-reduced-motion`, adds a hidden "↺ Watch again"
+    button to `.vz-controls`. Returns `{start, stop, replay, running, index}`.
+  - `vzGuide(el)` — called by the renderer after EVERY mount (new and legacy viz):
+    pulses the first primary action (`.vz-primary`, else first enabled
+    `[data-vz=step]`, `[data-vz=play]`, `.viz-btn`, button — never reset/speed) and
+    shows a "👆 Start here" bubble until the first click inside the viz (waits for an
+    autoplay demo to finish).
 - **Legacy diagrams** (`interactive_visuals.js`) are still registered through the
   hard-coded `vizMap` / `multiViz` objects in `renderer.js` `buildContent()` and the
   week's `diagram: { type }` field. Leave them as they are unless converting one.
@@ -268,12 +311,13 @@ Module accent colors are CSS variables: `--db-color`, `--java-color`, `--spring-
 
 Key functions:
 - `buildContent()` — generates all week/lab HTML, mounts viz
-- `weekHTML(week, mod)` — renders one week in the order above
+- `weekHTML(week, mod)` — renders one week (header + 3 tab panels, see "Week layout")
+- `tabsHTML`, `stepperHTML`, `termsHTML`, `qaHTML` — tab bar, lab stepper, term chips, flip cards
 - `buildSidebar()` — generates nav items from PLAN.modules
 - `buildOverview()` — generates the overview/hero section
-- `labHTML(lab, color)` — renders a single lab card
+- `labHTML(lab, color, wid, li, opts)` — renders one lab accordion item
 - `exploreItem(item, idx)` — renders one numbered explore step (incl. `predict`)
-- `setupBlock(setup)` — renders the setup block above explore steps
+- `setupBlock(setup, open)` — collapsible setup `<details>` (code stays copyable)
 - `codeBlock(code, lang)` — renders a dark-themed code block
 - `osTabs(id, tabs)` — renders Linux/macOS/Windows tab switcher
 - `revealBlock(code, lang)` — renders a hidden solution block

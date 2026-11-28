@@ -9,54 +9,51 @@ export default {
   {
     id: "net-w14", num: "Week 14", module: "net", optional: true,
     title: "OSI Layers & TCP/IP Debugging",
-    subtitle: "Map all 7 layers to real tools — diagnose network problems at the right layer",
+    subtitle: "Match each network problem to the right layer",
     hours: 11, tagClasses: ["tag-net","tag-time"],
     tagLabels: ["Networking","~11 hours"],
     ddia: {
       chapter: "Chapter 8 — The Trouble with Distributed Systems",
-      note: "Read the 'Unreliable Networks' section before touching any tool this week. It explains why TCP's handshake, retransmission, and timeouts exist — reframing these tools from commands to memorise into responses to fundamental network unreliability."
+      note: "Read 'Unreliable Networks' first: it explains why handshakes, retransmits and timeouts exist."
     },
-    story: "A call to a payment partner hangs for 30 seconds and fails. One engineer blames the code, another the partner, a third DNS, and the incident lasts two hours. Four commands, one per layer, would have shown in minutes that the TCP SYN was never answered: a firewall rule.",
+    story: "A partner call hangs 30 seconds and fails. Two engineers blame code and DNS; two hours pass. One TCP check would show the SYN was never answered: a firewall rule.",
     intuition: {
-      analogy: "Debugging a network is like finding why a parcel did not arrive: check the road exists (ping, traceroute), the building has an open door (TCP port), the ID check passes (TLS), and only then whether the person inside answers correctly (HTTP).",
-      breaks: "The layers are a thinking tool, not a strict reality: TLS does not map neatly to one OSI layer, and a blocked ping says little because many networks drop ICMP while TCP works fine."
+      analogy: "Like a lost parcel: is there a road (ping), an open door (TCP port), a valid ID check (TLS), a correct reply (HTTP)?",
+      breaks: "Layers are a thinking tool. A blocked ping proves little: many networks drop ICMP but allow TCP."
     },
     qa: [
       { q: "Connection refused vs connect timeout?",
-        a: "Refused means something answered with a reset: the host is reachable but nothing listens, or a device actively rejects. Timeout means no answer at all, commonly a firewall drop or routing problem. A short timeout fails fast but can give false failures on slow paths." },
-      { q: "What does the TCP three-way handshake cost?",
-        a: "One round trip before any data can flow, plus more for TLS. Reusing connections (pools, keep-alive) avoids it, at the price of holding idle connections that can go stale and need lifetime limits." },
+        a: "Refused means a reset came back: host reachable, nothing listening. Timeout means silence, usually a firewall drop. Short timeouts fail fast but can falsely fail slow paths." },
+      { q: "What does the TCP handshake cost?",
+        a: "One round trip before data, more for TLS. Pools and keep-alive avoid it, but idle connections go stale and need lifetime limits." },
       { q: "Many TIME_WAIT vs many CLOSE_WAIT?",
-        a: "TIME_WAIT is normal on the side that closed first, though very high rates of new connections can exhaust ports. CLOSE_WAIT means the peer closed and your application has not, which usually points to a leak in your code." },
+        a: "TIME_WAIT is normal on the closing side, though huge connection rates can exhaust ports. CLOSE_WAIT means the peer closed and your app didn't: usually a leak." },
       { q: "What does TLS 1.3 improve over 1.2?",
-        a: "A full handshake needs one round trip instead of two, and old weak options were removed. 0-RTT resumption is faster still but early data can be replayed, so use it only for safe requests." },
+        a: "A full handshake takes one round trip, not two, and weak options are gone. 0-RTT is faster but replayable, so use it only for safe requests." },
       { q: "Ping fails. Is the service down?",
-        a: "Not necessarily: ICMP is often filtered. Test the real port with nc or curl. Ping is cheap but answers only a narrow question." },
+        a: "Not necessarily; ICMP is often filtered. Test the real port with nc or curl." },
       { q: "Why set both connect and read timeouts?",
-        a: "Connect timeout bounds establishing the connection; read timeout bounds waiting for data. Without them a stuck peer holds threads indefinitely. Too tight and healthy slow requests fail, so base them on measured latency." }
+        a: "Connect bounds setup; read bounds waiting for data. Without them stuck peers hold threads forever. Too tight fails healthy slow requests; base them on measured latency." }
     ],
     objectives: [
-      "Map all 7 OSI layers to real protocols, tools, and banking scenarios",
-      "Use ping and traceroute/tracert to test Layer 3 (Network) reachability",
-      "Use nc (netcat) to test raw Layer 4 (TCP) port connectivity",
-      "Use ss/netstat to inspect active connections and their TCP states",
-      "Use curl -w to measure DNS, TCP, and TLS costs separately",
-      "Use openssl s_client to inspect TLS certificates and handshake",
-      "Distinguish connection refused vs timeout — and know what each means for diagnosis"
+      "Map OSI layers to real tools",
+      "Test reachability with ping and traceroute",
+      "Test TCP ports with nc and inspect them with ss",
+      "Measure DNS, TCP and TLS cost with curl -w"
     ],
-    diagram: { type: "osi", caption: "OSI model — every layer, its tools, and its banking relevance", intro: "Network debugging becomes much faster once you know which layer to investigate first. Is the machine reachable at all? (Layer 3 — ping). Is the port open? (Layer 4 — nc/netstat). Is TLS valid? (Layer 6 — openssl). Is the application responding? (Layer 7 — curl). The OSI model gives you a systematic path from physical cable to application logic. The table below maps each layer to the tools you will use this week and the banking-specific scenarios where each layer becomes relevant." },
+    diagram: { type: "osi", caption: "OSI model — every layer, its tools, and its banking relevance", intro: "Start at the right layer: reachable? (ping). Port open? (nc). TLS valid? (openssl). App answering? (curl). The table below maps each layer to tools and banking scenarios." },
     labs: [
       {
         num: 1,
         title: "Layer 3 — ping and traceroute",
-        goal: "Ping tests basic IP reachability. Traceroute reveals every router hop on the path. Together they answer: is the host reachable at all, and where is the connection breaking?",
+        goal: "Check reachability with ping, then find the failing hop with traceroute.",
         setup: {
-          desc: "Make sure the lab Postgres is running. No lab kit? Use the manual command below.",
+          desc: "Make sure lab Postgres runs. No lab kit? Use the manual command.",
           steps: [{ code: "./labs/lab.sh up db", lang: "bash" }, { text: "Fallback, for a container you created by hand:", code: "docker start pg-lab", lang: "bash" }]
         },
         explore: [
           {
-            text: "Run ping against localhost and an external host. Focus on three things in the output: the round-trip time (ms), packet loss percentage, and TTL value.",
+            text: "Ping localhost and an external host. Read round-trip time, packet loss and TTL.",
             os_tabs: [
               { os: "Linux / macOS", lang: "bash", code:
 `ping -c 5 localhost
@@ -65,10 +62,10 @@ ping -c 5 8.8.8.8` },
 `ping -n 5 localhost
 ping -n 5 8.8.8.8` }
             ],
-            note: "TTL starts at 64 (Linux) or 128 (Windows) and decrements by 1 at each router hop. Packet loss % — any non-zero value means the path is degraded. Round-trip consistency matters: high stddev means an unstable path, not just slow."
+            note: "TTL starts at 64 (Linux) or 128 (Windows), minus 1 per hop. Any packet loss means a degraded path."
           },
           {
-            text: "Run traceroute to see every router hop on the path to a destination. Look for the hop where latency suddenly jumps — that's the network segment adding delay.",
+            text: "Run traceroute. Find the hop where latency suddenly jumps.",
             os_tabs: [
               { os: "Linux", lang: "bash", code:
 `traceroute 8.8.8.8
@@ -79,16 +76,16 @@ traceroute -I 8.8.8.8` },
               { os: "Windows", lang: "bash", code:
 `tracert 8.8.8.8` }
             ],
-            note: "* * * on a line means that router ignores probes — not necessarily a broken hop. The path continues. Look for large time jumps between consecutive hops, e.g. hop 5: 2 ms → hop 6: 180 ms. That delta is where latency is introduced. Linux -T uses TCP SYN probes that penetrate more firewalls. macOS -I uses ICMP like Windows tracert."
+            note: "* * * only means a router ignores probes. Look for big jumps, like 2 ms to 180 ms."
           },
           {
-            text: "Explore: trace the route to your Postgres Docker container. How many hops? Now trace to an external hostname. In production, traceroute to an external payment gateway when you see connection timeouts — the hop where packets stop is what you report to the infrastructure team."
+            text: "Trace to your Postgres container, then to an external host. How many hops each?"
           }
         ],
         hints: [
           {
-            label: "How traceroute works — TTL exploitation",
-            body: "Traceroute sends packets with TTL=1 first. The first router decrements TTL to 0, drops the packet, and sends back ICMP 'Time Exceeded' — revealing hop 1. Then TTL=2 (hop 2 responds), TTL=3 (hop 3 responds), and so on. This is deliberate TTL exhaustion, not magic. It works even without any cooperation from the destination host."
+            label: "How traceroute works",
+            body: "Traceroute sends TTL=1, TTL=2, TTL=3... Each router drops the packet at TTL 0 and replies ICMP Time Exceeded, revealing a hop. Linux -T uses TCP SYN probes that pass more firewalls; macOS -I uses ICMP."
           }
         ],
         solution: null
@@ -96,14 +93,14 @@ traceroute -I 8.8.8.8` },
       {
         num: 2,
         title: "Layer 4 — nc (netcat) for raw TCP testing",
-        goal: "Netcat opens a raw TCP connection to any port without needing an application. This isolates network connectivity from application behaviour — critical for answering 'is this a network problem or an application problem?'",
+        goal: "Test raw TCP ports to separate network from application problems.",
         explore: [
           {
             predict: {
-              ask: "Nothing listens on a port of your own machine. Will nc fail immediately or hang until timeout?",
-              answer: "Immediately: the kernel answers the SYN with a RST, shown as connection refused. A hang would mean the packet is being dropped, for example by a firewall."
+              ask: "Nothing listens on a local port. Does nc fail immediately or hang?",
+              answer: "Immediately: the kernel answers SYN with RST, shown as refused. A hang means a firewall is dropping packets."
             },
-            text: "Test whether a TCP port is open. Three outcomes are possible: immediate success (port open), immediate refusal (nothing listening), or silence until timeout (firewall dropping packets). Run each command and observe which outcome you get.",
+            text: "Run each command. Which outcome: open, instant refusal, or silence until timeout?",
             os_tabs: [
               { os: "Linux / macOS", lang: "bash", code:
 `nc -zv localhost 5432
@@ -113,10 +110,10 @@ nc -zv -w 3 localhost 8080` },
 `Test-NetConnection -ComputerName localhost -Port 5432
 Test-NetConnection -ComputerName localhost -Port 6379` }
             ],
-            note: "Flags: -z scan without sending data, -v verbose output, -w 3 wait max 3 seconds. Connection refused = something actively rejected (port closed, nothing listening). No response until timeout = firewall silently dropping the packet. These have completely different causes and different fixes."
+            note: "-z scans without data, -w 3 waits 3 s. Refused and timeout have different causes and fixes."
           },
           {
-            text: "Use nc as a simple echo server to verify end-to-end TCP connectivity between two terminals, without running any real service.",
+            text: "Run nc as an echo server in one terminal, connect from another, type a line.",
             os_tabs: [
               { os: "Linux / macOS", lang: "bash", code:
 `# Terminal 1 — start a listener
@@ -140,10 +137,10 @@ Write-Host "Client connected!"
 # Terminal 2
 Test-NetConnection -ComputerName localhost -Port 8888` }
             ],
-            note: "Once both terminals are connected, type in Terminal 2 — the text appears in Terminal 1. This proves TCP works end-to-end. Useful pattern: use nc as a stand-in for your real service to confirm the network path is not the problem."
+            note: "Text appearing proves TCP works end-to-end. nc can stand in for your real service."
           },
           {
-            text: "Inspect active connections on your machine. When HikariCP connects to Postgres, each pool connection appears here as ESTABLISHED. Find yours.",
+            text: "Find your Postgres connections. HikariCP pool connections show as ESTABLISHED.",
             os_tabs: [
               { os: "Linux", lang: "bash", code:
 `ss -tnp
@@ -156,13 +153,13 @@ lsof -i :5432` },
 `netstat -ano | findstr :5432
 Get-NetTCPConnection | Where-Object { $_.RemotePort -eq 5432 }` }
             ],
-            note: "TCP states to understand: ESTABLISHED = active live connection. TIME_WAIT = recently closed, holding ~60 s for delayed packets (normal). CLOSE_WAIT = remote closed but your app has not acknowledged (possible resource leak). If you see many TIME_WAIT connections to Postgres alongside HikariCP timeout errors, that is a sign of connection pool misconfiguration."
+            note: "TIME_WAIT is normal after close. CLOSE_WAIT means your app hasn't closed: a possible leak."
           }
         ],
         hints: [
           {
-            label: "Connection refused vs timeout — different causes, different fixes",
-            body: "Connection refused arrives as an immediate RST packet. The host is reachable, but nothing is listening on that port. Fix: start the service, or check you have the right port number. Timeout means your SYN packet was dropped with no response at all — a firewall is silently discarding it. Fix: add a firewall rule, check security groups, verify VPN routing. In banking environments, a 30-second connect timeout on a service call is almost always a firewall rule, not a dead server."
+            label: "Refused vs timeout",
+            body: "Refused is an instant RST: host reachable, nothing listening; start the service or fix the port. Timeout is a dropped SYN: a firewall; check rules, security groups, VPN routing."
           }
         ],
         solution: null
@@ -170,14 +167,14 @@ Get-NetTCPConnection | Where-Object { $_.RemotePort -eq 5432 }` }
       {
         num: 3,
         title: "Layers 6–7 — curl timing and TLS inspection",
-        goal: "curl -w measures each connection phase separately: DNS lookup, TCP connect, TLS handshake, time to first byte. These numbers make the cost of new connections concrete and explain why HikariCP and HTTP keep-alive exist.",
+        goal: "Measure each connection phase with curl and inspect TLS.",
         explore: [
           {
             predict: {
-              ask: "For a distant HTTPS server, which is larger: TCP connect, TLS handshake, or neither? Why?",
-              answer: "Both are paid in round trips, so they grow with distance. TLS is usually at least as large as TCP connect: TLS 1.3 needs one more round trip plus cryptography, TLS 1.2 needs two."
+              ask: "On a distant HTTPS server, which costs more: TCP connect or TLS handshake?",
+              answer: "Both cost round trips. TLS is usually larger: TLS 1.3 adds one round trip plus crypto, TLS 1.2 two."
             },
-            text: "Measure each phase of an HTTPS connection using curl's write-out format. The numbers map directly to OSI layers. Run twice — DNS lookup drops to near zero on the second run due to local caching.",
+            text: "Run curl's timing output twice. DNS drops to near zero the second time.",
             os_tabs: [
               { os: "Linux / macOS", lang: "bash", code:
 `curl -s -o /dev/null \
@@ -196,10 +193,10 @@ HTTP:  %{http_code}\n" \
   -w "Total: %%{time_total}s\n" ^
   https://httpbin.org/get` }
             ],
-            note: "How to isolate each phase: pure TCP cost = time_connect minus time_namelookup. Pure TLS cost = time_appconnect minus time_connect. Server processing = time_starttransfer minus time_appconnect."
+            note: "TCP = time_connect minus time_namelookup. TLS = time_appconnect minus time_connect."
           },
           {
-            text: "Compare TLS 1.2 vs TLS 1.3 handshakes. Run each and look for the Protocol line in the output. TLS 1.3 needs 1 round trip. TLS 1.2 needs 2.",
+            text: "Compare TLS 1.2 and 1.3. Find the Protocol line in each output.",
             os_tabs: [
               { os: "Linux / macOS", lang: "bash", code:
 `openssl s_client -connect google.com:443 -tls1_3 2>&1 \
@@ -214,10 +211,10 @@ $cert = $req.ServicePoint.Certificate
 Write-Host "Subject: $($cert.Subject)"
 Write-Host "Expires: $($cert.GetExpirationDateString())"` }
             ],
-            note: "At 50 ms datacenter RTT: TLS 1.3 saves 50 ms per new connection compared to TLS 1.2. Multiplied across thousands of microservice calls per second this matters — and it reinforces why connection pooling (which skips the handshake entirely on reuse) is so valuable."
+            note: "At 50 ms RTT, TLS 1.3 saves 50 ms per new connection. Pooling skips the handshake entirely."
           },
           {
-            text: "Inspect the TLS configuration of your local Postgres container. Does it have TLS enabled? What would an attacker on the same network see if it does not?",
+            text: "Check whether local Postgres has TLS enabled. What would an eavesdropper see without it?",
             os_tabs: [
               { os: "Linux / macOS", lang: "bash", code:
 `openssl s_client \
@@ -235,83 +232,81 @@ Write-Host "Expires: $($cert.GetExpirationDateString())"` }
         hints: [
           {
             label: "Reading curl -w timing fields",
-            body: "All values are cumulative from request start. time_namelookup = DNS only. time_connect = DNS + TCP. time_appconnect = DNS + TCP + TLS. time_starttransfer = all above + server processing. time_total = everything including download. To isolate each phase: subtract the previous field. Second run DNS drops to near zero — OS cached the result."
+            body: "Fields are cumulative: time_namelookup is DNS; time_connect adds TCP; time_appconnect adds TLS; time_starttransfer adds server processing. Subtract the previous field to isolate a phase."
           }
         ],
         solution: null
       }
     ],
     refs: [
-      { type: "Free book", name: "High Performance Browser Networking", url: "https://hpbn.co/", desc: "Chapters 2 (TCP) and 4 (TLS). Best engineer-facing explanations available. Free online." },
-      { type: "Linux man", name: "ss(8)", url: "https://man7.org/linux/man-pages/man8/ss.8.html", desc: "Full reference for the ss command and output fields." },
-      { type: "Cloudflare", name: "TLS 1.3 Explained", url: "https://blog.cloudflare.com/rfc-8446-aka-tls-1-3/", desc: "Deep dive with handshake diagrams. Explains round-trip reduction clearly." },
-      { type: "DDIA", name: "Chapter 8 — Distributed Systems Trouble", url: null, desc: "Network unreliability and why TCP's reliability mechanisms exist." }
+      { type: "Free book", name: "High Performance Browser Networking", url: "https://hpbn.co/", desc: "Chapters 2 (TCP) and 4 (TLS). Free online." },
+      { type: "Linux man", name: "ss(8)", url: "https://man7.org/linux/man-pages/man8/ss.8.html", desc: "Full reference for ss and its output." },
+      { type: "Cloudflare", name: "TLS 1.3 Explained", url: "https://blog.cloudflare.com/rfc-8446-aka-tls-1-3/", desc: "Handshake diagrams; shows the round-trip reduction." },
+      { type: "DDIA", name: "Chapter 8 — Distributed Systems Trouble", url: null, desc: "Why TCP's reliability mechanisms exist." }
     ],
     checklist: [
-      "Used ping and traceroute/tracert — interpreted TTL, hop latency, and * * * hops",
-      "Distinguished connection refused from timeout using nc/Test-NetConnection",
-      "Used nc as a listener to confirm end-to-end TCP connectivity",
-      "Found Postgres connections in ss/netstat output as ESTABLISHED",
-      "Measured DNS, TCP, and TLS costs separately with curl -w",
-      "Compared TLS 1.2 vs 1.3 and identified the round-trip difference",
-      "Read HPBN Chapters 2 and 4"
+      "Read ping and traceroute output, including * * *",
+      "Told refused from timeout using nc",
+      "Used nc as a listener to test TCP",
+      "Found Postgres connections in ss or netstat",
+      "Measured DNS, TCP and TLS costs with curl -w",
+      "Compared TLS 1.2 and 1.3 round trips"
     ]
   },
 
   {
     id: "net-w15", num: "Week 15", module: "net", optional: true,
-    title: "HTTP, DNS & Application-Layer Debugging",
-    subtitle: "curl for HTTP, dig/nslookup for DNS, and fixing the JVM DNS cache in K8s",
+    title: "HTTP, DNS & App-Layer Debugging",
+    subtitle: "Debug HTTP with curl and DNS with dig",
     hours: 10, tagClasses: ["tag-net","tag-time"],
     tagLabels: ["Networking","~10 hours"],
     ddia: null,
     viz: ["http-hol"],
-    story: "After a routine failover, a payment gateway moves to a new IP. Every other client recovers in a minute; your Java service keeps calling the old address until someone restarts it. The JVM had cached the DNS answer and was never told to forget it.",
+    story: "After a failover a gateway gets a new IP. Your Java service keeps calling the old one: the JVM cached DNS. Try HTTP head-of-line blocking below.",
     intuition: {
-      analogy: "DNS is a phone book you copy entries from: fast, but your copy goes stale until its expiry. HTTP/1.1 is a single checkout lane per connection; HTTP/2 lets many baskets share one lane item by item; HTTP/3 gives each basket its own lane through the same door.",
-      breaks: "Many caches sit between you and the authoritative answer (JVM, OS, resolver), each with its own rules. And HTTP/3 streams still share one connection's congestion control, so heavy loss slows all of them."
+      analogy: "DNS is a phone book copy that goes stale. HTTP/1.1 is one checkout lane; HTTP/2 shares one lane; HTTP/3 gives each basket its own.",
+      breaks: "Caches stack up: JVM, OS, resolver, each with own rules. HTTP/3 streams still share congestion control."
     },
     qa: [
-      { q: "What head-of-line blocking does HTTP/2 remove, and what remains?",
-        a: "It removes the HTTP-level queue: many streams share one connection and responses interleave. TCP still delivers bytes in order, so one lost packet stalls every stream until retransmitted. HTTP/3 over QUIC limits that stall to the affected stream." },
+      { q: "What does HTTP/2 fix about head-of-line blocking?",
+        a: "It removes the HTTP-level queue: streams share one connection. TCP still delivers in order, so one lost packet stalls all streams. HTTP/3 over QUIC confines the stall to one stream." },
       { q: "Is HTTP/2 always faster than HTTP/1.1?",
-        a: "No. It helps with many concurrent small requests and high latency. On lossy links a single TCP connection can be worse than several, and an L4 load balancer pins all multiplexed requests to one backend." },
+        a: "No. It helps with many small concurrent requests and high latency. On lossy links one TCP connection can be worse, and an L4 balancer pins all requests to one backend." },
       { q: "How do you set the JVM DNS cache TTL?",
-        a: "Set the security property networkaddress.cache.ttl, in java.security or with Security.setProperty before the first lookup. A short TTL follows changes sooner but sends more DNS queries and depends on the resolver being available." },
-      { q: "Why can a client keep calling an old IP even with a short DNS TTL?",
-        a: "Pooled or keep-alive connections stay open and never resolve again. Limit connection lifetime in the client, paying for some extra handshakes." },
+        a: "Set security property networkaddress.cache.ttl in java.security, or Security.setProperty before the first lookup. A short TTL follows changes sooner but sends more DNS queries." },
+      { q: "Why call an old IP despite a short DNS TTL?",
+        a: "Pooled keep-alive connections stay open and never resolve again. Limit connection lifetime in the client, paying some extra handshakes." },
       { q: "Does Kubernetes make DNS caching irrelevant?",
-        a: "A normal Service name resolves to a stable ClusterIP, so pod changes are hidden. Headless Services, external endpoints and managed failovers expose real IPs, where caching matters again." },
+        a: "A Service name resolves to a stable ClusterIP, hiding pod changes. Headless Services, external endpoints and managed failovers expose real IPs, so caching matters again." },
       { q: "401 vs 403, and 502 vs 504?",
-        a: "401 means not authenticated; 403 means authenticated but not allowed. 502 means a gateway got a bad response from upstream; 504 means it timed out waiting. After a 504 the upstream may still have done the work, so retries need idempotency." }
+        a: "401: not authenticated; 403: not allowed. 502: bad upstream response; 504: upstream timed out. After a 504 the work may be done, so retries need idempotency." }
     ],
     objectives: [
-      "Use curl to send, inspect, and debug HTTP requests at Layer 7",
-      "Compare HTTP/1.1 and HTTP/2 timing and understand multiplexing",
-      "Trace a full DNS resolution hierarchy with dig/nslookup",
-      "Find and fix the JVM DNS cache bug that causes stale routing after K8s rolling upgrades",
-      "Understand what HTTP/3 and QUIC solve that HTTP/2 does not"
+      "Debug HTTP requests with curl -v",
+      "Compare HTTP/1.1 and HTTP/2 timing",
+      "Trace DNS resolution with dig or nslookup",
+      "Fix the JVM DNS cache that causes stale routing"
     ],
     labs: [
       {
         num: 1,
         title: "curl for HTTP debugging",
-        goal: "curl is the most important tool for debugging HTTP. The -v flag shows you exactly what was sent and received — headers, status codes, protocol version — without touching any application code.",
+        goal: "Use curl -v to see exactly what was sent and received.",
         explore: [
           {
             predict: {
-              ask: "Which appears first in curl -v output: the request headers or the TLS handshake?",
-              answer: "The TLS handshake. DNS, TCP and TLS must complete before the first HTTP header can be sent, which is why new connections are expensive."
+              ask: "In curl -v output, what appears first: request headers or the TLS handshake?",
+              answer: "The TLS handshake. DNS, TCP and TLS finish before any HTTP header is sent."
             },
-            text: "Run a verbose request and read every section of output. Find the TCP connection line, request headers, response status, and response headers as separate stages.",
+            text: "Run a verbose request. Find the TCP connect, request headers and response headers.",
             os_tabs: [
               { os: "All platforms", lang: "bash", code:
 `curl -sv -o /dev/null https://httpbin.org/get 2>&1` }
             ],
-            note: "In the output: lines starting with * are curl internal events (TCP connect, TLS). Lines starting with > are your request headers. Lines starting with < are the server's response headers. An empty line separates headers from the body."
+            note: "* is curl events, > is your request, < is the server's response."
           },
           {
-            text: "Send a POST request with a JSON body — the same pattern your Spring Boot service uses when calling external payment APIs.",
+            text: "Send a POST with a JSON body, as your service does to payment APIs.",
             os_tabs: [
               { os: "Linux / macOS", lang: "bash", code:
 `curl -X POST https://httpbin.org/post \
@@ -335,7 +330,7 @@ Invoke-RestMethod @params` }
             ]
           },
           {
-            text: "Compare HTTP/1.1 vs HTTP/2 for multiple sequential requests. Time both and then confirm which protocol version was negotiated.",
+            text: "Time five sequential requests on HTTP/1.1 and HTTP/2, then confirm the negotiated version.",
             os_tabs: [
               { os: "Linux / macOS", lang: "bash", code:
 `time for i in 1 2 3 4 5; do
@@ -354,13 +349,13 @@ curl -sv --http2 -o /dev/null -o /dev/null \\
 `curl --http1.1 -sv -o NUL https://httpbin.org/get 2>&1 | findstr "HTTP"
 curl --http2   -sv -o NUL https://httpbin.org/get 2>&1 | findstr "HTTP"` }
             ],
-            note: "Each separate curl process in the loops opens its own connection, so every iteration pays the handshake again. The last command passes two URLs to one curl and shows the connection being reused. HTTP/2 can also multiplex concurrent requests on one connection. HTTP/3 (QUIC, over UDP) goes further: a lost packet on one stream no longer blocks other streams."
+            note: "Each curl process reconnects; two URLs in one curl show reuse. HTTP/3 stops one lost packet blocking other streams."
           }
         ],
         hints: [
           {
-            label: "Common curl flags reference",
-            body: "-X METHOD — HTTP method. -H 'Key: Value' — add header. -d 'body' — request body string. -d @file.json — body from file. -u user:pass — basic auth. -k — skip TLS check (dev only). -L — follow redirects. -v — verbose headers. -s — silent. -o /dev/null — discard body. --http1.1 / --http2 — force protocol. -w 'format' — write-out timing."
+            label: "Common curl flags",
+            body: "-X method, -H header, -d body (@file.json from file), -u basic auth, -k skip TLS check (dev only), -L follow redirects, -v verbose, -s silent, -o discard body, --http1.1/--http2 force protocol, -w timing format."
           }
         ],
         solution: null
@@ -368,10 +363,10 @@ curl --http2   -sv -o NUL https://httpbin.org/get 2>&1 | findstr "HTTP"` }
       {
         num: 2,
         title: "DNS resolution and the JVM cache trap",
-        goal: "dig traces the full DNS hierarchy from root servers to the authoritative answer. Understanding DNS matters for K8s debugging — particularly the JVM caching bug that causes stale routing after rolling upgrades.",
+        goal: "Trace DNS from root to answer, then fix the JVM cache trap.",
         explore: [
           {
-            text: "Trace the full DNS resolution hierarchy. Each section in the output is one level of the hierarchy: root → TLD → authoritative nameserver → final answer.",
+            text: "Trace the DNS hierarchy: root, TLD, authoritative nameserver, answer.",
             os_tabs: [
               { os: "Linux / macOS", lang: "bash", code:
 `dig +trace google.com
@@ -384,14 +379,14 @@ nslookup -type=MX google.com
 Resolve-DnsName google.com -Type A
 Resolve-DnsName google.com -Server 8.8.8.8` }
             ],
-            note: "The number before 'IN A' in dig output is TTL in seconds — how long resolvers cache this record. Low TTL = changes propagate fast but more queries. High TTL = slower propagation (problem during migrations and K8s deployments)."
+            note: "The number before 'IN A' is the TTL in seconds. Low TTL propagates changes faster but costs more queries."
           },
           {
             predict: {
-              ask: "On a default OpenJDK install, what will Security.getProperty return?",
-              answer: "Usually null: the property is commented out in java.security. The JVM then uses its implementation default (30 seconds in OpenJDK without a security manager), but images and vendors can override it, so check."
+              ask: "On a default OpenJDK install, what does Security.getProperty return?",
+              answer: "Usually null: it is commented out, so the JVM default applies (30 s in OpenJDK). Images can override it; check."
             },
-            text: "Find the JVM DNS cache TTL. This determines how long your Spring Boot service caches an IP before re-resolving. Add this to a @PostConstruct or main() to log the current setting on startup.",
+            text: "Log the JVM DNS cache TTL at startup (@PostConstruct or main()).",
             code:
 `System.out.println(
   "DNS TTL: " +
@@ -400,40 +395,40 @@ Resolve-DnsName google.com -Server 8.8.8.8` }
   )
 );`,
             lang: "java",
-            note: "-1 means cache forever. null means the property is unset and the JVM uses its implementation default. A long cache is dangerous when the client sees real IPs (headless Services, external endpoints, failovers): requests keep going to a dead address. A normal Service ClusterIP does not change when pods do."
+            note: "-1 caches forever; null means JVM default. Long caching hurts when clients see real IPs, not ClusterIPs."
           },
           {
-            text: "Apply the DNS TTL fix. Set the security properties at the very start of main(), before any DNS lookup happens, then print the value again.",
+            text: "Set both TTLs at the start of main(), before any lookup, then print again.",
             code:
 `java.security.Security.setProperty(
   "networkaddress.cache.ttl", "30");
 java.security.Security.setProperty(
   "networkaddress.cache.negative.ttl", "5");`,
             lang: "java",
-            note: "These are security properties, so -Dnetworkaddress.cache.ttl=30 has no effect. Alternatives: edit conf/security/java.security in the image, or pass -Dsun.net.inetaddr.ttl=30, a JDK-specific fallback used only when the security property is unset. 30 s follows changes quickly without hammering DNS; keep the negative TTL short."
+            note: "These are security properties, so -Dnetworkaddress.cache.ttl does nothing. Alternatives: java.security, or -Dsun.net.inetaddr.ttl as fallback."
           }
         ],
         hints: [
           {
-            label: "JVM DNS cache default behaviour",
-            body: "JDK reads networkaddress.cache.ttl from $JAVA_HOME/conf/security/java.security. When it is unset, the implementation default applies: 30 seconds in OpenJDK, cache forever if a security manager is installed. Vendors and images can change it, so check yours with the Security.getProperty call above. Alternative: use a service mesh like Istio which handles routing below the JVM — DNS caching becomes irrelevant because the mesh intercepts all TCP connections."
+            label: "JVM DNS cache default",
+            body: "The JDK reads networkaddress.cache.ttl from $JAVA_HOME/conf/security/java.security. Unset means 30 s in OpenJDK, or forever with a security manager. A service mesh like Istio makes DNS caching irrelevant."
           }
         ],
         solution: null
       }
     ],
     refs: [
-      { type: "Free book", name: "HPBN Chapter 12 — HTTP/2", url: "https://hpbn.co/http2/", desc: "Stream multiplexing, flow control, header compression. The definitive explanation." },
-      { type: "Cloudflare", name: "How DNS Works", url: "https://www.cloudflare.com/learning/dns/what-is-dns/", desc: "Visual DNS resolution walkthrough, recursive resolvers, TTL." },
-      { type: "Baeldung", name: "Java DNS Cache TTL", url: "https://www.baeldung.com/java-dns-cache-ttl", desc: "JVM DNS caching behaviour and K8s configuration." }
+      { type: "Free book", name: "HPBN Chapter 12 — HTTP/2", url: "https://hpbn.co/http2/", desc: "Stream multiplexing, flow control, header compression." },
+      { type: "Cloudflare", name: "How DNS Works", url: "https://www.cloudflare.com/learning/dns/what-is-dns/", desc: "Visual walkthrough of resolvers and TTL." },
+      { type: "Baeldung", name: "Java DNS Cache TTL", url: "https://www.baeldung.com/java-dns-cache-ttl", desc: "JVM DNS caching and Kubernetes configuration." }
     ],
     checklist: [
-      "Used curl -v to inspect full request and response headers",
-      "Sent a POST with JSON body and confirmed server received it correctly",
-      "Compared HTTP/1.1 vs HTTP/2 timing — explained the difference",
-      "Traced DNS hierarchy with dig +trace or Resolve-DnsName",
-      "Found JVM DNS cache TTL and understood the K8s stale routing risk",
-      "Set networkaddress.cache.ttl to 30 and verified the setting"
+      "Inspected request and response headers with curl -v",
+      "Sent a JSON POST and checked the response",
+      "Explained HTTP/1.1 versus HTTP/2 timing",
+      "Traced DNS with dig +trace or Resolve-DnsName",
+      "Found the JVM DNS TTL and its stale-routing risk",
+      "Set networkaddress.cache.ttl to 30"
     ]
   }
 ]

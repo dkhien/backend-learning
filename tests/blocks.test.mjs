@@ -18,19 +18,46 @@ const week = {
 }
 const mod = { id: 'k', title: 'Kafka', color: '#111111', icon: 'K', desc: 'd', weeks: [week] }
 const api = () => load(['i18n.js', 'renderer.js'], ['weekHTML', 'predictHTML', 'qaHTML', 'applyLang'], browserStubs({ PLAN: { meta: {}, quality_refs: [], modules: [mod] }, PLAN_VI: null }))
-
-test('ladder blocks render in the specified order', () => {
-  const html = api().weekHTML(week, mod)
-  const at = s => { const i = html.indexOf(s); assert.ok(i >= 0, 'missing: ' + s); return i }
-  const order = ['Service B is down', 'A notebook you only append to', 'data-viz="demo-viz"', 'Position of a message', 'Append-only logs are fast', 'Lab exercises', 'Go deeper', 'Chapter 11', 'What is an offset?', 'Week checklist']
-  const idx = order.map(at)
-  assert.deepEqual([...idx].sort((a, b) => a - b), idx)
+// Split the week into its three tab panels.
+const panels = html => [0, 1, 2].map(i => {
+  const s = html.indexOf(`id="k-w1-panel-${i}"`); assert.ok(s >= 0, 'missing panel ' + i)
+  const e = i < 2 ? html.indexOf(`id="k-w1-panel-${i + 1}"`) : html.length
+  return html.slice(s, e)
 })
 
-test('intuition shows where the analogy breaks', () => {
+test('week = compact header, then 3 tabs; blocks live in the right panel and order', () => {
+  const html = api().weekHTML(week, mod)
+  assert.ok(html.indexOf('role="tablist"') > html.indexOf('week-title'))
+  const [u, lab, rev] = panels(html)
+  const inOrder = (h, order) => { const idx = order.map(s => { const i = h.indexOf(s); assert.ok(i >= 0, 'missing: ' + s); return i }); assert.deepEqual([...idx].sort((a, b) => a - b), idx) }
+  inOrder(u, ['Service B is down', 'A notebook you only append to', 'data-viz="demo-viz"', 'wk-legacy-anchor', 'term-chip', 'Position of a message', 'Append-only logs are fast'])
+  inOrder(lab, ['Lab exercises', 'class="stepper', 'Run it'])
+  inOrder(rev, ['What is an offset?', 'Week checklist', 'References', 'Go deeper', 'Chapter 11'])
+  assert.ok(!u.includes('Run it') && !lab.includes('What is an offset?'))
+  // panels 2 and 3 start hidden, tab 1 active
+  assert.ok(!/id="k-w1-panel-0"[^>]*hidden/.test(html))
+  assert.ok(/id="k-w1-panel-1"[^>]*hidden/.test(html) && /id="k-w1-panel-2"[^>]*hidden/.test(html))
+  assert.ok(/id="k-w1-tab-0"[^>]*aria-selected="true"/.test(html))
+})
+
+test('objectives and tags are collapsed into a Goals disclosure; one time chip', () => {
+  const html = api().weekHTML(week, mod)
+  assert.match(html, /<details class="wk-goals"><summary>🎯 Goals \(1\)<\/summary>/)
+  assert.ok(!html.includes('What you will learn'))
+  assert.ok(html.includes('⏱ ~1 h'))
+})
+
+test('story is one callout line; DDIA foundations are a collapsed details', () => {
+  const html = api().weekHTML(week, mod)
+  assert.equal((html.match(/class="wk-story"/g) || []).length, 1)
+  assert.match(html, /<details class="wk-why"><summary>📖 Why this matters \(DDIA Ch 3\)<\/summary>/)
+})
+
+test('intuition shows where the analogy breaks behind a tap-to-reveal chip', () => {
   const html = api().weekHTML(week, mod)
   assert.ok(html.includes('Where the analogy breaks'))
-  assert.ok(html.includes('A notebook has one reader.'))
+  assert.match(html, /breaks-chip" aria-expanded="false"/)
+  assert.match(html, /<div class="breaks-body" hidden>A notebook has one reader.<\/div>/)
 })
 
 test('predict step renders ask and a hidden answer', () => {
@@ -41,9 +68,10 @@ test('predict step renders ask and a hidden answer', () => {
   assert.ok(html.includes('Two rows.'))
 })
 
-test('legacy ddia callout no longer precedes the labs', () => {
+test('legacy ddia callout is collapsed under Go deeper in the review tab', () => {
   const html = api().weekHTML(week, mod)
   assert.ok(html.indexOf('Chapter 11') > html.indexOf('Lab exercises'))
+  assert.match(html, /<details class="wk-deeper"><summary>📖 Go deeper — DDIA Chapter 11<\/summary>/)
 })
 
 test('weeks without ladder blocks still render (backward compatible)', () => {

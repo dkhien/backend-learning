@@ -10,6 +10,43 @@ function applyLang(lang){
 }
 function enBadge(w){ return (i18nGetLang()==='vi' && w._fallback) ? '<span class="tag tag-en">EN</span>' : '' }
 
+// ── UI strings owned by the renderer (EN/VI key parity is tested) ──
+const RENDER_UI = {
+  en: {
+    tab_understand: '① Understand', tab_lab: '② Do the lab', tab_review: '③ Review', tabs_label: 'Week sections',
+    goals: 'Goals', time_chip: '⏱ ~{n} h', optional: 'Optional',
+    why_matters: 'Why this matters (DDIA {ch})', key_terms: 'Key terms — tap one',
+    steps_n: '{n} steps', step_of: 'Step {i} of {n}', step_back: '◂ Back', step_next: 'Done, next ▸', step_finish: 'Done ✓',
+    show_all_steps: 'Show all steps', show_one_step: 'One step at a time',
+    lab_done: '✓ Lab complete.', lab_next: 'Open the next lab ▸', go_review: 'Go to ③ Review ▸',
+    setup_title: '⚙ Setup — run this first',
+    qa_prev: '◂ Prev', qa_next: 'Next ▸', qa_count: 'Card {i} of {n}',
+  },
+  vi: {
+    tab_understand: '① Hiểu bài', tab_lab: '② Làm lab', tab_review: '③ Ôn tập', tabs_label: 'Các phần của tuần',
+    goals: 'Mục tiêu', time_chip: '⏱ ~{n} giờ', optional: 'Tùy chọn',
+    why_matters: 'Vì sao quan trọng (DDIA {ch})', key_terms: 'Thuật ngữ chính — chạm để xem',
+    steps_n: '{n} bước', step_of: 'Bước {i}/{n}', step_back: '◂ Quay lại', step_next: 'Xong, tiếp ▸', step_finish: 'Xong ✓',
+    show_all_steps: 'Hiện tất cả bước', show_one_step: 'Từng bước một',
+    lab_done: '✓ Đã xong bài lab.', lab_next: 'Mở bài lab tiếp theo ▸', go_review: 'Sang ③ Ôn tập ▸',
+    setup_title: '⚙ Chuẩn bị — chạy trước',
+    qa_prev: '◂ Trước', qa_next: 'Tiếp ▸', qa_count: 'Thẻ {i}/{n}',
+  },
+}
+Object.assign(I18N_UI.en, RENDER_UI.en); Object.assign(I18N_UI.vi, RENDER_UI.vi)
+
+// ── In-memory UI state (never persisted): active tab, open lab, current step… per week ──
+const UI_STATE = { tab: {}, lab: {}, step: {}, done: {}, all: {}, qa: {}, qaShown: {}, term: {} }
+function uiGet(map, key, def){ return Object.prototype.hasOwnProperty.call(UI_STATE[map], key) ? UI_STATE[map][key] : def }
+function clampIdx(i, n){ return n <= 0 ? 0 : Math.max(0, Math.min(n - 1, i)) }
+function nextTabIdx(key, i, n){
+  if (key === 'ArrowRight' || key === 'ArrowDown') return (i + 1) % n
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return (i + n - 1) % n
+  if (key === 'Home') return 0
+  if (key === 'End') return n - 1
+  return -1
+}
+
 function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;') }
 
 function weeksLabel(n){ return t(n===1?'weeks_count_one':'weeks_count',{n}) }
@@ -45,25 +82,30 @@ function osTabs(id, tabs){
 }
 
 
-// ── Setup block (boilerplate before lab exercises) ──
-function setupBlock(setup) {
-  if (!setup) return '';
-  let html = `<div class="setup-block">
-    <div class="setup-block-title">⚙ Setup — run this before starting the lab</div>`;
-  if (setup.desc) html += `<p>${setup.desc}</p>`;
+// ── Setup block (boilerplate before lab exercises) — collapsible, copyable code kept ──
+function setupBlock(setup, open) {
+  if (!setup) return ''
+  let html = `<details class="setup-block"${open ? ' open' : ''}>
+    <summary class="setup-block-title">${t('setup_title')}</summary>`
+  if (setup.desc) html += `<p>${setup.desc}</p>`
   if (setup.steps) {
     setup.steps.forEach(step => {
-      if (step.text) html += `<p>${step.text}</p>`;
-      if (step.code) html += codeBlock(step.code, step.lang || 'bash');
-      if (step.os_tabs) html += osTabs('setup-' + Math.random().toString(36).slice(2,6), step.os_tabs);
-    });
+      if (step.text) html += `<p>${step.text}</p>`
+      if (step.code) html += codeBlock(step.code, step.lang || 'bash')
+      if (step.os_tabs) html += osTabs('setup-' + Math.random().toString(36).slice(2,6), step.os_tabs)
+    })
   }
-  if (setup.code) html += codeBlock(setup.code, setup.lang || 'bash');
-  html += '</div>';
-  return html;
+  if (setup.code) html += codeBlock(setup.code, setup.lang || 'bash')
+  return html + '</details>'
+}
+// Old-format week setup ({label, note, code}) rendered the same collapsible way.
+function legacySetupHTML(s, open){
+  if (!s || !s.label) return ''
+  return `<details class="setup-block"${open ? ' open' : ''}><summary class="setup-block-title">⚙ ${esc(s.label)}</summary>${
+    s.note ? `<p>${s.note}</p>` : ''}${s.code ? codeBlock(s.code, s.lang) : ''}</details>`
 }
 
-// ── Explore step — each item is {text, code?, lang?, os_tabs?} ──
+// ── Explore step — each item is {text, code?, lang?, os_tabs?, predict?, note?} ──
 function revealBlock(code, lang) {
   const id = 'rev-' + Math.random().toString(36).slice(2,8)
   return `<div class="reveal-wrap">
@@ -74,7 +116,7 @@ function revealBlock(code, lang) {
   </div>`
 }
 
-function exploreItem(item, idx){
+function exploreItem(item, idx, cur){
   if (!item || !item.text) return ''
   let inner = `<div class="explore-text">${item.text}</div>`
   if(item.predict) inner += predictHTML(item.predict)
@@ -82,15 +124,54 @@ function exploreItem(item, idx){
     inner += item.reveal ? revealBlock(item.code, item.lang||'bash') : codeBlock(item.code, item.lang||'bash')
   }
   if(item.os_tabs) inner += osTabs(`ex-${Math.random().toString(36).slice(2,7)}`, item.os_tabs)
-  if(item.note)   inner += `<p style="font-size:13px;color:var(--muted);margin-top:.5rem;font-style:italic">${item.note}</p>`
-  return `<li class="explore-item">
+  if(item.note)   inner += `<p class="explore-note">${item.note}</p>`
+  return `<li class="explore-item step${cur ? ' cur' : ''}" data-step="${idx}">
     <div class="explore-num">${idx+1}</div>
     <div class="explore-content">${inner}</div>
   </li>`
 }
 
-function labHTML(lab, color){
-  const explores = (lab.explore||[]).map((e,i)=> exploreItem(typeof e==='string'?{text:e}:e, i)).join('')
+function labSteps(lab){ return (lab.explore||[]).map(e => typeof e === 'string' ? { text: e } : e).filter(e => e && e.text) }
+
+function stepDotsHTML(n, cur, wid, li){
+  return Array.from({ length: n }, (_, k) =>
+    `<button type="button" class="step-dot${k === cur ? ' cur' : ''}${k < cur ? ' seen' : ''}" data-step="${k}" aria-label="${esc(t('step_of', { i: k + 1, n }))}"${
+      k === cur ? ' aria-current="step"' : ''} onclick="stepTo('${wid}',${li},${k})"></button>`).join('')
+}
+
+// One step at a time: progress dots, Back / "Done, next", optional "Show all steps".
+function stepperHTML(wid, li, steps, opts){
+  const o = opts || {}
+  const n = steps.length
+  const cur = clampIdx(o.cur || 0, n)
+  return `<div class="stepper${o.all ? ' all' : ''}">
+    <div class="stepper-top">
+      <div class="step-dots" role="group">${stepDotsHTML(n, cur, wid, li)}</div>
+      <span class="step-count" aria-live="polite">${t('step_of', { i: cur + 1, n })}</span>
+      <button type="button" class="step-all" aria-pressed="${!!o.all}" onclick="stepAll('${wid}',${li})">${t(o.all ? 'show_one_step' : 'show_all_steps')}</button>
+    </div>
+    <ol class="explore-list">${steps.map((s, k) => exploreItem(s, k, k === cur)).join('')}</ol>
+    <div class="step-nav">
+      <button type="button" class="step-back" onclick="stepGo('${wid}',${li},-1)"${cur === 0 ? ' disabled' : ''}>${t('step_back')}</button>
+      <button type="button" class="step-next" onclick="stepGo('${wid}',${li},1)">${t(cur === n - 1 ? 'step_finish' : 'step_next')}</button>
+    </div>
+    <div class="lab-done"${o.done ? '' : ' hidden'}>${t('lab_done')}
+      ${o.last
+        ? `<button type="button" class="step-next" onclick="weekTab('${wid}',2)">${t('go_review')}</button>`
+        : `<button type="button" class="step-next" onclick="labToggle('${wid}',${li + 1})">${t('lab_next')}</button>`}
+    </div>
+  </div>`
+}
+
+// Lab = accordion item. Header: number, title, goal, "n steps". Body: setup, stepper, hints, solution.
+function labHTML(lab, color, wid, li, opts){
+  wid = wid || 'lab'; li = li || 0
+  const o = opts || {}
+  const key = wid + ':' + li
+  const steps = labSteps(lab)
+  const n = steps.length
+  const open = uiGet('lab', wid, 0) === li
+  const id = `${wid}-lab-${li}`
   const hints = (lab.hints||[]).map(h=>`
     <button class="hint-toggle" onclick="toggleHint(this)"><span class="arr">▶</span> ${esc(h.label)}</button>
     <div class="hint-body">${h.body}${h.code?codeBlock(h.code,h.lang||'bash'):''}</div>
@@ -103,16 +184,16 @@ function labHTML(lab, color){
       <p class="solution-note">${t('solution_note')}</p>
       ${lab.solution.content ? codeBlock(lab.solution.content, lab.solution.lang||'bash') : ''}
     </div>` : ''
-
-  return `<div class="lab">
-    <div class="lab-header" style="background:${color}14;border-color:${color}30">
-      <div class="lab-num" style="background:${color}">${lab.num}</div>
-      <div class="lab-title">${esc(lab.title)}${lab.optional?'<span class="optional-badge" style="margin-left:8px;font-size:10px">Optional</span>':''}</div>
-    </div>
-    <div class="lab-body">
-      ${lab.goal?`<div class="lab-goal">${esc(lab.goal)}</div>`:''}
-      <div class="section-label">${t('lab_steps')}</div>
-      <ul class="explore-list">${explores}</ul>
+  const opt = lab.optional ? `<span class="optional-badge">${t('optional')}</span>` : ''
+  return `<div class="lab${open ? ' open' : ''}" id="${id}">
+    <button type="button" class="lab-header" aria-expanded="${open}" aria-controls="${id}-body" onclick="labToggle('${wid}',${li})">
+      <span class="lab-num" style="background:${color}">${esc(lab.num)}</span>
+      <span class="lab-head"><span class="lab-title">${esc(lab.title)}${opt}</span>${lab.goal ? `<span class="lab-goal">${esc(lab.goal)}</span>` : ''}</span>
+      <span class="lab-meta">${t('steps_n', { n })}<span class="lab-arr" aria-hidden="true">▾</span></span>
+    </button>
+    <div class="lab-body" id="${id}-body"${open ? '' : ' hidden'}>
+      ${setupBlock(lab.setup, !!o.setupOpen)}
+      ${n ? stepperHTML(wid, li, steps, { cur: uiGet('step', key, 0), all: !!UI_STATE.all[key], done: !!UI_STATE.done[key], last: !!o.last }) : ''}
       ${hints?`<div class="section-label">${t('hints')}</div>${hints}`:''}
       ${sol?`<div class="section-label">${t('solution')}</div>${sol}`:''}
     </div>
@@ -121,12 +202,9 @@ function labHTML(lab, color){
 
 function refsHTML(refs){
   if(!refs||!refs.length) return ''
-  return `<h3>${t('references')}</h3><div class="refs">${refs.map(r=>`
-    <div class="ref-card">
-      <div class="ref-type">${esc(r.type)}</div>
-      ${r.url?`<a class="ref-name" href="${esc(r.url)}" target="_blank">${esc(r.name)}</a>`:`<div class="ref-name">${esc(r.name)}</div>`}
-      <div class="ref-desc">${esc(r.desc)}</div>
-    </div>`).join('')}</div>`
+  return `<h3>${t('references')}</h3><ul class="refs-list">${refs.map(r=>`
+    <li>${r.url?`<a class="ref-name" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.name)}</a>`:`<span class="ref-name">${esc(r.name)}</span>`}
+      <span class="ref-type">${esc(r.type)}</span><span class="ref-desc">${esc(r.desc)}</span></li>`).join('')}</ul>`
 }
 
 function checklistHTML(id, items){
@@ -138,31 +216,50 @@ function checklistHTML(id, items){
 // ── Learning-ladder blocks ───────────────────────────────────
 function storyHTML(s){
   if(!s) return ''
-  return `<div class="ladder story"><div class="ladder-label">${t('story')}</div><p>${s}</p></div>`
+  return `<div class="wk-story"><strong>${t('story')}:</strong> ${s}</div>`
 }
 function intuitionHTML(i){
   if(!i) return ''
-  return `<div class="ladder intuition"><div class="ladder-label">${t('intuition')}</div><p>${i.analogy}</p>${
-    i.breaks ? `<div class="breaks"><div class="ladder-label">${t('analogy_breaks')}</div><p>${i.breaks}</p></div>` : ''}</div>`
+  return `<div class="wk-intuition"><div class="ladder-label">💡 ${t('intuition')}</div><p>${i.analogy}</p>${
+    i.breaks ? `<button type="button" class="chip-btn breaks-chip" aria-expanded="false" onclick="breaksToggle(this)">🔍 ${t('analogy_breaks')}</button>
+      <div class="breaks-body" hidden>${i.breaks}</div>` : ''}</div>`
 }
 function vizSlotsHTML(names){
   return (names||[]).map(n=>`<div class="viz-slot viz-container" data-viz="${esc(n)}"></div>`).join('')
 }
-function termsHTML(terms){
+// Terms = compact chips; one definition open at a time, shown below the chip row.
+function termsHTML(terms, wid){
   if(!terms || !terms.length) return ''
-  return `<h3>${t('naming')}</h3><div class="terms-grid">${terms.map(x=>`
-    <div class="term-card"><strong>${esc(x.term)}</strong>${x.analogy?`<em>≈ ${esc(x.analogy)}</em><br>`:''}${x.def}</div>`).join('')}</div>`
+  wid = wid || 'terms'
+  const open = uiGet('term', wid, -1)
+  return `<div class="term-block" id="${wid}-terms"><div class="ladder-label">${t('key_terms')}</div>
+    <div class="term-chips">${terms.map((x, i) =>
+      `<button type="button" class="term-chip${i === open ? ' open' : ''}" data-i="${i}" aria-expanded="${i === open}" onclick="termChip('${wid}',${i})">${esc(x.term)}</button>`).join('')}</div>
+    ${terms.map((x, i) => `<div class="term-def" data-i="${i}"${i === open ? '' : ' hidden'}><strong>${esc(x.term)}</strong>${
+      x.analogy ? ` <em>≈ ${esc(x.analogy)}</em>` : ''} — ${x.def}</div>`).join('')}</div>`
 }
 function foundationsHTML(f){
   if(!f) return ''
-  return callout('ddia', `📖 ${t('foundations')} — ${esc(f.chapter)}`,
-    `<ul>${f.ideas.map(i=>`<li>${i}</li>`).join('')}</ul>${f.read?`<p><em>${t('read_section')} ${esc(f.read)}</em></p>`:''}`)
+  return `<details class="wk-why"><summary>📖 ${t('why_matters', { ch: esc(f.chapter) })}</summary>
+    <ul>${f.ideas.map(i=>`<li>${i}</li>`).join('')}</ul>${f.read?`<p><em>${t('read_section')} ${esc(f.read)}</em></p>`:''}</details>`
 }
-function qaHTML(qa){
+// Recall = one flip card at a time: question → "Show answer" → Prev / Next.
+function qaHTML(qa, wid){
   if(!qa || !qa.length) return ''
-  return `<h3>${t('recall')}</h3><div class="qa-list">${qa.map(x=>`
-    <button class="hint-toggle" onclick="toggleHint(this)"><span class="arr">▶</span> ${x.q}</button>
-    <div class="hint-body">${x.a}</div>`).join('')}</div>`
+  wid = wid || 'qa'
+  const n = qa.length
+  const cur = clampIdx(uiGet('qa', wid, 0), n)
+  const shown = !!UI_STATE.qaShown[wid]
+  return `<h3>${t('recall')}</h3><div class="qa-flip fc" id="${wid}-qa">
+    <div class="ladder-label qa-count">${t('qa_count', { i: cur + 1, n })}</div>
+    ${qa.map((x, i) => `<div class="qa-card" data-i="${i}"${i === cur ? '' : ' hidden'}>
+      <div class="fc-q">${x.q}</div>
+      <button type="button" class="fc-btn qa-show" onclick="qaShow('${wid}')"${i === cur && shown ? ' hidden' : ''}>${t('show_answer')}</button>
+      <div class="fc-a qa-a"${i === cur && shown ? '' : ' hidden'}>${x.a}</div></div>`).join('')}
+    <div class="fc-row qa-nav">
+      <button type="button" class="fc-btn qa-prev" onclick="qaGo('${wid}',-1)"${cur === 0 ? ' disabled' : ''}>${t('qa_prev')}</button>
+      <button type="button" class="fc-btn qa-next" onclick="qaGo('${wid}',1)"${cur === n - 1 ? ' disabled' : ''}>${t('qa_next')}</button>
+    </div></div>`
 }
 function predictHTML(p){
   if(!p) return ''
@@ -173,10 +270,11 @@ function predictHTML(p){
 function mountVizSlots(){
   document.querySelectorAll('.viz-slot').forEach(el=>{
     const name = el.getAttribute('data-viz')
-    if (typeof VIZ !== 'undefined' && VIZ[name]) VIZ[name](el)
+    if (typeof VIZ !== 'undefined' && VIZ[name]) { VIZ[name](el); if (typeof vzGuide === 'function') vzGuide(el) }
     else el.textContent = 'Missing visualisation: ' + name
   })
 }
+
 
 // ── Diagrams ──────────────────────────────────────────────────
 function diagramHTML(d){
@@ -475,7 +573,7 @@ function buildSidebar(){
     html += `<div class="sb-group">
       <div class="sb-group-label" style="color:${mod.color}">${mod.title}</div>`
     mod.weeks.forEach(w=>{
-      html += `<a class="sb-item${w.optional?' sb-optional':''}" href="#${w.id}">
+      html += `<a class="sb-item${w.optional?' sb-optional':''}" href="#${w.id}" onclick="weekTab('${w.id}',0)">
         <span class="sb-dot" style="background:${mod.color}${w.optional?';opacity:.55':''}"></span>${w.num} · ${w.title}${w.optional?' <span style="font-size:9px;opacity:.7">(opt)</span>':''} ${enBadge(w)}
       </a>`
     })
@@ -508,44 +606,65 @@ function buildSidebar(){
 }
 
 // ── Main content ──
-function weekHTML(week, mod){
-  let html = `<div class="section-wrapper" id="${week.id}">`
-  html += `<div class="week-header">
+// Week = compact header + 3 tabs: ① Understand (story, intuition, viz, terms, why) · ② Lab · ③ Review.
+const WEEK_TABS = ['tab_understand', 'tab_lab', 'tab_review']
+function tabsHTML(wid, active){
+  return `<div class="wk-tabs" role="tablist" id="${wid}-tabs" aria-label="${esc(t('tabs_label'))}">${WEEK_TABS.map((k, i) =>
+    `<button type="button" class="wk-tab${i === active ? ' active' : ''}" role="tab" id="${wid}-tab-${i}" aria-controls="${wid}-panel-${i}" aria-selected="${i === active}" tabindex="${i === active ? 0 : -1}" onclick="weekTab('${wid}',${i})" onkeydown="weekTabKey(event,'${wid}',${i})">${t(k)}</button>`).join('')}</div>`
+}
+function panelHTML(wid, i, active, inner){
+  return `<div class="wk-panel" role="tabpanel" id="${wid}-panel-${i}" aria-labelledby="${wid}-tab-${i}"${i === active ? '' : ' hidden'}>${inner}</div>`
+}
+function weekTimeLabel(week){
+  if (week.hours) return t('time_chip', { n: week.hours })
+  const i = (week.tagClasses || []).indexOf('tag-time')
+  return i >= 0 ? (week.tagLabels || [])[i] || '' : ''
+}
+function weekHeaderHTML(week, mod){
+  const time = weekTimeLabel(week)
+  const objs = week.objectives || []
+  return `<div class="week-header">
     <div class="week-accent" style="background:${mod.color}"></div>
     <div class="week-meta">
       <div class="week-num">${week.num} · ${mod.title}</div>
       <div class="week-title">${esc(week.title)} ${enBadge(week)}</div>
       <div class="week-subtitle">${esc(week.subtitle)}</div>
-      <div class="week-tags">${week.tagClasses.map((c,i)=>tag(c,week.tagLabels[i])).join('')}${week.optional?`<span class="optional-badge">${t('optional_badge')}</span>`:''}</div>
+      <div class="week-chips">${time ? `<span class="tag tag-time">${esc(time)}</span>` : ''}${week.optional ? `<span class="optional-badge" title="${esc(t('optional_badge'))}">${t('optional')}</span>` : ''}
+        ${objs.length ? `<details class="wk-goals"><summary>🎯 ${t('goals')} (${objs.length})</summary>
+          <ul>${objs.map(o=>`<li>${o}</li>`).join('')}</ul>
+          <div class="week-tags">${(week.tagClasses||[]).map((c,i)=>tag(c,(week.tagLabels||[])[i])).join('')}</div></details>` : ''}
+      </div>
     </div>
   </div>`
-  html += `<h3>${t('what_you_learn')}</h3><ul>${week.objectives.map(o=>`<li>${o}</li>`).join('')}</ul>`
-  html += storyHTML(week.story)
-  html += intuitionHTML(week.intuition)
-  html += vizSlotsHTML(week.viz)
-  if(week.diagram) html += diagramHTML(week.diagram)
-  html += termsHTML(week.terms)
-  html += foundationsHTML(week.ddiaFoundations)
-  if(week.setup && week.setup.label){
-    html += `<h3>${esc(week.setup.label)}</h3>`
-    if(week.setup.note) html += `<p>${week.setup.note}</p>`
-    if(week.setup.code) html += codeBlock(week.setup.code, week.setup.lang)
-  } else if(week.setup){
-    html += setupBlock(week.setup)
-  }
-  if(week.setup2 && week.setup2.label){
-    html += `<h4>${esc(week.setup2.label)}</h4>`
-    if(week.setup2.code) html += codeBlock(week.setup2.code, week.setup2.lang)
-  }
-  html += `<h3 class="labs-h">${t('lab_exercises')}</h3>`
-  week.labs.forEach(lab=>{ html += labHTML(lab, mod.color) })
-  const refs = refsHTML(week.refs)
-  if(week.ddia) html += `<h3>${t('go_deeper')}</h3>` + callout('ddia',`📖 DDIA — ${week.ddia.chapter}`,`<p>${week.ddia.note}</p>`) + refs
-  else if(refs) html += refs
-  html += qaHTML(week.qa)
-  html += checklistHTML(week.id, week.checklist)
-  html += '</div>'
+}
+function understandHTML(week){
+  return storyHTML(week.story) + intuitionHTML(week.intuition) + vizSlotsHTML(week.viz) +
+    (week.diagram ? diagramHTML(week.diagram) : '') +
+    '<div class="wk-legacy-anchor"></div>' +
+    termsHTML(week.terms, week.id) + foundationsHTML(week.ddiaFoundations)
+}
+function labTabHTML(week, mod){
+  let html = ''
+  const hasWeekSetup = !!week.setup
+  if (week.setup && week.setup.label) html += legacySetupHTML(week.setup, true)
+  else if (week.setup) html += setupBlock(week.setup, true)
+  if (week.setup2 && week.setup2.label) html += legacySetupHTML(week.setup2, false)
+  html += `<h3 class="labs-h">${t('lab_exercises')}</h3><div class="lab-acc">`
+  week.labs.forEach((lab, li) => { html += labHTML(lab, mod.color, week.id, li, { last: li === week.labs.length - 1, setupOpen: li === 0 && !hasWeekSetup }) })
+  return html + '</div>'
+}
+function reviewHTML(week){
+  let html = qaHTML(week.qa, week.id) + checklistHTML(week.id, week.checklist) + refsHTML(week.refs)
+  if (week.ddia) html += `<details class="wk-deeper"><summary>📖 ${t('go_deeper')} — DDIA ${esc(week.ddia.chapter)}</summary><p>${week.ddia.note}</p></details>`
   return html
+}
+function weekHTML(week, mod){
+  const wid = week.id
+  const active = clampIdx(uiGet('tab', wid, 0), 3)
+  return `<div class="section-wrapper wk" id="${wid}">` + weekHeaderHTML(week, mod) + tabsHTML(wid, active) +
+    panelHTML(wid, 0, active, understandHTML(week)) +
+    panelHTML(wid, 1, active, labTabHTML(week, mod)) +
+    panelHTML(wid, 2, active, reviewHTML(week)) + '</div>'
 }
 
 function buildContent(){
@@ -559,8 +678,7 @@ function buildContent(){
   mountVizSlots()
   cardsRender()
 
-
-  // Mount interactive visualisations
+  // Legacy interactive visualisations (interactive_visuals.js), all mounted inside tab ① Understand
   const vizMap = {
     'db-w1': 'btree',
     'db-w4': 'deadlock',
@@ -576,6 +694,7 @@ function buildContent(){
     'infra-w12': ['deploy', 'expandcontract'],
     'infra-w13': ['gitops'],
   }
+  const guide = el => { if (typeof vzGuide === 'function') vzGuide(el) }
   Object.entries(vizMap).forEach(([weekId, type]) => {
     const wrap = document.querySelector('#'+weekId+' .diagram-wrap')
     if (wrap && VIZ[type]) {
@@ -583,14 +702,14 @@ function buildContent(){
       el.className = 'viz-container'
       wrap.appendChild(el)
       VIZ[type](el)
+      guide(el)
     }
   })
-  // Mount additional viz for weeks with multiple visualisations
+  // Additional viz: inserted at the legacy anchor (end of the viz area in tab ①)
   Object.entries(multiViz).forEach(([weekId, types]) => {
     const week = document.getElementById(weekId)
     if (!week) return
-    // Find the "Lab exercises" h3 — insert visuals before it
-    const anchor = week.querySelector('h3.labs-h')
+    const anchor = week.querySelector('.wk-legacy-anchor')
     types.forEach(type => {
       if (!VIZ[type]) return
       const el = document.createElement('div')
@@ -598,8 +717,127 @@ function buildContent(){
       if (anchor) anchor.parentNode.insertBefore(el, anchor)
       else week.appendChild(el)
       VIZ[type](el)
+      guide(el)
     })
   })
+}
+
+// ── Week interactions (tabs, lab accordion, stepper, term chips, flip cards) ──
+function stickyOffset(wid){
+  const bar = document.getElementById(wid + '-tabs')
+  return (bar && bar.getBoundingClientRect ? bar.getBoundingClientRect().height : 0) + 8
+}
+// Scroll so el sits just under the sticky tab bar when it is off-screen above (or far below).
+function bringIntoView(el, wid){
+  if (!el || !el.getBoundingClientRect || typeof window === 'undefined' || typeof window.scrollTo !== 'function') return
+  const top = el.getBoundingClientRect().top, off = stickyOffset(wid)
+  if (top < off || top > (window.innerHeight || 800) - 120) window.scrollTo({ top: (window.scrollY || 0) + top - off, behavior: 'auto' })
+}
+function weekTab(wid, i, focus){
+  UI_STATE.tab[wid] = i
+  for (let k = 0; k < WEEK_TABS.length; k++) {
+    const tb = document.getElementById(`${wid}-tab-${k}`), p = document.getElementById(`${wid}-panel-${k}`)
+    if (tb) { tb.classList.toggle('active', k === i); tb.setAttribute('aria-selected', String(k === i)); tb.setAttribute('tabindex', k === i ? '0' : '-1') }
+    if (p) { if (k === i) p.removeAttribute('hidden'); else p.setAttribute('hidden', '') }
+  }
+  const tb = document.getElementById(`${wid}-tab-${i}`)
+  if (focus && tb && tb.focus) tb.focus()
+  const sec = document.getElementById(wid)
+  if (sec && sec.getBoundingClientRect && sec.getBoundingClientRect().top < 0) bringIntoView(document.getElementById(`${wid}-panel-${i}`), wid)
+}
+function weekTabKey(ev, wid, i){
+  const j = nextTabIdx(ev.key, i, WEEK_TABS.length)
+  if (j < 0) return
+  if (ev.preventDefault) ev.preventDefault()
+  weekTab(wid, j, true)
+}
+function labToggle(wid, li){
+  const open = uiGet('lab', wid, 0)
+  const next = open === li ? -1 : li
+  UI_STATE.lab[wid] = next
+  for (let k = 0; ; k++) {
+    const lab = document.getElementById(`${wid}-lab-${k}`)
+    if (!lab || k > 50) break
+    const isOpen = k === next
+    lab.classList.toggle('open', isOpen)
+    const head = lab.querySelector('.lab-header'), body = lab.querySelector('.lab-body')
+    if (head) head.setAttribute('aria-expanded', String(isOpen))
+    if (body) { if (isOpen) body.removeAttribute('hidden'); else body.setAttribute('hidden', '') }
+  }
+  if (next >= 0) bringIntoView(document.getElementById(`${wid}-lab-${next}`), wid)
+}
+function syncStepper(wid, li){
+  const key = wid + ':' + li
+  const lab = document.getElementById(`${wid}-lab-${li}`)
+  if (!lab) return
+  const steps = lab.querySelectorAll('.step'), n = steps.length
+  const cur = clampIdx(uiGet('step', key, 0), n), all = !!UI_STATE.all[key], done = !!UI_STATE.done[key]
+  steps.forEach((s, k) => s.classList.toggle('cur', k === cur))
+  lab.querySelectorAll('.step-dot').forEach((d, k) => {
+    d.classList.toggle('cur', k === cur); d.classList.toggle('seen', k < cur || (done && k <= cur))
+    if (k === cur) d.setAttribute('aria-current', 'step'); else d.removeAttribute('aria-current')
+  })
+  const st = lab.querySelector('.stepper'); if (st) st.classList.toggle('all', all)
+  const cnt = lab.querySelector('.step-count'); if (cnt) cnt.textContent = t('step_of', { i: cur + 1, n })
+  const back = lab.querySelector('.step-back'); if (back) back.disabled = cur === 0
+  const nx = lab.querySelector('.step-nav .step-next'); if (nx) nx.textContent = t(cur === n - 1 ? 'step_finish' : 'step_next')
+  const ab = lab.querySelector('.step-all'); if (ab) { ab.textContent = t(all ? 'show_one_step' : 'show_all_steps'); ab.setAttribute('aria-pressed', String(all)) }
+  const dn = lab.querySelector('.lab-done'); if (dn) { if (done) dn.removeAttribute('hidden'); else dn.setAttribute('hidden', '') }
+}
+function stepGo(wid, li, d){
+  const key = wid + ':' + li
+  const lab = document.getElementById(`${wid}-lab-${li}`)
+  const n = lab ? lab.querySelectorAll('.step').length : 0
+  const cur = clampIdx(uiGet('step', key, 0), n)
+  if (d > 0 && cur >= n - 1) UI_STATE.done[key] = true
+  else { UI_STATE.step[key] = clampIdx(cur + d, n); if (d < 0) UI_STATE.done[key] = false }
+  syncStepper(wid, li)
+  const target = lab && (UI_STATE.done[key] && d > 0 ? lab.querySelector('.lab-done') : lab.querySelector('.stepper-top'))
+  bringIntoView(target, wid)
+}
+function stepTo(wid, li, k){ UI_STATE.step[wid + ':' + li] = k; syncStepper(wid, li) }
+function stepAll(wid, li){ const key = wid + ':' + li; UI_STATE.all[key] = !UI_STATE.all[key]; syncStepper(wid, li) }
+function termChip(wid, i){
+  const next = uiGet('term', wid, -1) === i ? -1 : i
+  UI_STATE.term[wid] = next
+  const box = document.getElementById(wid + '-terms')
+  if (!box) return
+  box.querySelectorAll('.term-chip').forEach((c, k) => { c.classList.toggle('open', k === next); c.setAttribute('aria-expanded', String(k === next)) })
+  box.querySelectorAll('.term-def').forEach((d, k) => { if (k === next) d.removeAttribute('hidden'); else d.setAttribute('hidden', '') })
+}
+function breaksToggle(btn){
+  const body = btn.nextElementSibling
+  const open = btn.getAttribute('aria-expanded') !== 'true'
+  btn.setAttribute('aria-expanded', String(open))
+  if (body) { if (open) body.removeAttribute('hidden'); else body.setAttribute('hidden', '') }
+}
+function syncQa(wid){
+  const box = document.getElementById(wid + '-qa')
+  if (!box) return
+  const cards = box.querySelectorAll('.qa-card'), n = cards.length
+  const cur = clampIdx(uiGet('qa', wid, 0), n), shown = !!UI_STATE.qaShown[wid]
+  cards.forEach((c, k) => {
+    if (k === cur) c.removeAttribute('hidden'); else c.setAttribute('hidden', '')
+    const a = c.querySelector('.qa-a'), b = c.querySelector('.qa-show')
+    const vis = k === cur && shown
+    if (a) { if (vis) a.removeAttribute('hidden'); else a.setAttribute('hidden', '') }
+    if (b) { if (vis) b.setAttribute('hidden', ''); else b.removeAttribute('hidden') }
+  })
+  const cnt = box.querySelector('.qa-count'); if (cnt) cnt.textContent = t('qa_count', { i: cur + 1, n })
+  const p = box.querySelector('.qa-prev'); if (p) p.disabled = cur === 0
+  const nx = box.querySelector('.qa-next'); if (nx) nx.disabled = cur >= n - 1
+}
+function qaShow(wid){ UI_STATE.qaShown[wid] = true; syncQa(wid) }
+function qaGo(wid, d){
+  const box = document.getElementById(wid + '-qa')
+  const n = box ? box.querySelectorAll('.qa-card').length : 0
+  UI_STATE.qa[wid] = clampIdx(uiGet('qa', wid, 0) + d, n); UI_STATE.qaShown[wid] = false
+  syncQa(wid)
+}
+// Deep links (#week-id) and sidebar clicks always land on tab ①.
+function onWeekHash(){
+  const id = (typeof location !== 'undefined' && location.hash || '').slice(1)
+  if (id && document.getElementById(id + '-tab-0')) weekTab(id, 0)
 }
 
 // ── Overview ──
@@ -680,16 +918,22 @@ function updateProgress(){
 }
 
 // ── Scroll spy ──
-let scrollSpyIO = null
+let scrollSpyOn = false
+// Highlight the sidebar item of the last section whose top has passed the upper part of the viewport.
+function scrollSpyUpdate(){
+  const secs = document.querySelectorAll('.section-wrapper[id]')
+  let cur = null
+  secs.forEach(s => { if (s.getBoundingClientRect && s.getBoundingClientRect().top <= 140) cur = s.id })
+  if (!cur && secs.length) cur = secs[0].id
+  document.querySelectorAll('.sb-item[href^="#"]').forEach(n => n.classList.toggle('active', n.getAttribute('href') === '#' + cur))
+}
 function initScrollSpy(){
-  const items=document.querySelectorAll('.sb-item[href^="#"]')
-  if(scrollSpyIO) scrollSpyIO.disconnect()
-  const io=scrollSpyIO=new IntersectionObserver(entries=>{
-    entries.forEach(e=>{
-      if(e.isIntersecting) items.forEach(n=>n.classList.toggle('active',n.getAttribute('href')==='#'+e.target.id))
-    })
-  },{threshold:.12,rootMargin:'-70px 0px -65% 0px'})
-  document.querySelectorAll('.section-wrapper[id]').forEach(s=>io.observe(s))
+  if (!scrollSpyOn && typeof window !== 'undefined' && window.addEventListener) {
+    scrollSpyOn = true
+    let raf = 0
+    window.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; scrollSpyUpdate() }) }, { passive: true })
+  }
+  scrollSpyUpdate()
 }
 
 function bloomParticles(btn) {
@@ -842,4 +1086,5 @@ function setLang(lang){
 document.addEventListener('DOMContentLoaded',()=>{
   applyLang(localStorage.getItem('pe-lang') || 'en')
   rebuildAll()
+  if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('hashchange', onWeekHash)
 })
