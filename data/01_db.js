@@ -344,6 +344,357 @@ EXPLAIN SELECT * FROM transactions WHERE account_id = 1;`,
       ]
     },
     {
+      id: "db-w1b",
+      num: "Week 1b",
+      module: "db",
+      title: "Database Normalization",
+      subtitle: "Store each fact once; copy only on purpose",
+      hours: 6,
+      tagClasses: ["tag-db", "tag-time"],
+      tagLabels: ["DB Design", "~6 hours"],
+      objectives: [
+        "Spot update, insert and delete anomalies",
+        "Take a flat table to 3NF",
+        "Explain 2NF, 3NF and BCNF with examples",
+        "Denormalize on purpose and keep copies correct"
+      ],
+      story: "Support updates Ann's email. Next day half her invoices still go to the old address. The email lives in thousands of rows.",
+      intuition: {
+        analogy: "A contacts app: save a number once, every chat points to it. Fix it once.",
+        breaks: "Some copies are history. An invoice must keep the price paid that day."
+      },
+      viz: ["db-normalize"],
+      terms: [
+        { term: "functional dependency", def: "Knowing X fixes Y. Written X → Y." },
+        { term: "key", def: "The smallest set of columns identifying one row." },
+        { term: "anomaly", def: "A write that corrupts, loses or blocks facts." },
+        { term: "1NF", def: "Each cell holds one value. No lists." },
+        { term: "2NF", def: "No column depends on only part of a key." },
+        { term: "3NF", def: "No non-key column depends on another non-key column." },
+        { term: "BCNF", def: "Every determining column set is a key." },
+        { term: "denormalization", def: "A deliberate copy that makes reads cheaper." }
+      ],
+      ddiaFoundations: {
+        chapter: "Chapter 2 — Data Models and Query Languages",
+        ideas: [
+          "Store an ID, not copied text: the value changes in one place.",
+          "Copies speed up reads, but every writer must keep them consistent.",
+          "A database without joins pushes the joining into your application code."
+        ],
+        read: "Many-to-one relationships"
+      },
+      setup: {
+        desc: "Uses the lab Postgres. Everything lives in its own norm schema.",
+        steps: [
+          { text: "Start the database:", code: "./labs/lab.sh up db", lang: "bash" },
+          { text: "Open a SQL shell and keep it open:", code: "./labs/lab.sh psql", lang: "bash" }
+        ]
+      },
+      labs: [
+        {
+          num: 1,
+          title: "Break a flat table",
+          goal: "Trigger all three anomalies yourself.",
+          setup: {
+            desc: "One table holding orders, products and customers.",
+            steps: [
+              {
+                code: `DROP SCHEMA IF EXISTS norm CASCADE;
+CREATE SCHEMA norm;
+SET search_path TO norm;
+
+CREATE TABLE orders_flat (
+  order_id       INT,
+  product_id     INT,
+  qty            INT NOT NULL,
+  unit_price     NUMERIC(10,2) NOT NULL,
+  product_name   TEXT NOT NULL,
+  customer_id    INT NOT NULL,
+  customer_email TEXT NOT NULL,
+  PRIMARY KEY (order_id, product_id)
+);
+
+INSERT INTO orders_flat VALUES
+ (101, 1, 2, 2.00, 'Pen',  7, 'ann@old.com'),
+ (101, 2, 1, 9.00, 'Book', 7, 'ann@old.com'),
+ (102, 1, 5, 2.00, 'Pen',  8, 'bob@x.com'),
+ (103, 2, 1, 9.00, 'Book', 7, 'ann@old.com');`,
+                lang: "sql"
+              }
+            ]
+          },
+          explore: [
+            {
+              text: "Change Ann's email for order 101 only, then count her emails.",
+              predict: {
+                ask: "After updating order 101, how many emails does Ann have?",
+                answer: "Two. One fact sits in three rows and you changed two. Update anomaly."
+              },
+              code: `BEGIN;
+UPDATE orders_flat SET customer_email = 'ann@new.com'
+WHERE order_id = 101;
+SELECT DISTINCT customer_email FROM orders_flat
+WHERE customer_id = 7;
+ROLLBACK;`,
+              lang: "sql"
+            },
+            {
+              text: "Add a product nobody has ordered. Read the error.",
+              code: `INSERT INTO orders_flat (product_id, product_name)
+VALUES (3, 'Lamp');`,
+              lang: "sql",
+              note: "No order, no key, no row. Insert anomaly."
+            },
+            {
+              text: "Delete Bob's only order, then look for Bob.",
+              predict: {
+                ask: "After deleting order 102, where is Bob's email?",
+                answer: "Nowhere. Deleting an order erased a customer. Delete anomaly."
+              },
+              code: `BEGIN;
+DELETE FROM orders_flat WHERE order_id = 102;
+SELECT * FROM orders_flat WHERE customer_id = 8;
+ROLLBACK;`,
+              lang: "sql"
+            },
+            {
+              text: "For each column, write what determines it. Which need only part of the key?",
+              note: "product_name needs only product_id. Customer columns need only order_id."
+            }
+          ],
+          hints: [
+            {
+              label: "The dependencies in this table",
+              reveal: true,
+              body: "(order_id, product_id) → qty, unit_price. product_id → product_name. order_id → customer_id. customer_id → customer_email."
+            }
+          ],
+          solution: null
+        },
+        {
+          num: 2,
+          title: "Normalize to 3NF",
+          goal: "Split the table and prove nothing was lost.",
+          explore: [
+            {
+              text: "Design the tables yourself: one per determinant, with keys and foreign keys. Then compare.",
+              reveal: true,
+              code: `CREATE TABLE customers (
+  customer_id INT PRIMARY KEY,
+  email       TEXT NOT NULL UNIQUE
+);
+CREATE TABLE products (
+  product_id INT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  price      NUMERIC(10,2) NOT NULL
+);
+CREATE TABLE orders (
+  order_id    INT PRIMARY KEY,
+  customer_id INT NOT NULL REFERENCES customers
+);
+CREATE TABLE order_items (
+  order_id   INT REFERENCES orders,
+  product_id INT REFERENCES products,
+  qty        INT NOT NULL CHECK (qty > 0),
+  unit_price NUMERIC(10,2) NOT NULL,
+  PRIMARY KEY (order_id, product_id)
+);`,
+              lang: "sql"
+            },
+            {
+              text: "Move the data. Why does each query need DISTINCT, except the last?",
+              code: `INSERT INTO customers
+SELECT DISTINCT customer_id, customer_email FROM orders_flat;
+INSERT INTO products
+SELECT DISTINCT product_id, product_name, unit_price
+FROM orders_flat;
+INSERT INTO orders
+SELECT DISTINCT order_id, customer_id FROM orders_flat;
+INSERT INTO order_items
+SELECT order_id, product_id, qty, unit_price FROM orders_flat;`,
+              lang: "sql",
+              note: "Dirty data fails here: two emails for one customer breaks the primary key."
+            },
+            {
+              text: "Join the four tables and subtract the flat table. Expect zero rows.",
+              code: `SELECT order_id, product_id, qty, unit_price,
+       name, customer_id, email
+FROM order_items
+JOIN orders    USING (order_id)
+JOIN customers USING (customer_id)
+JOIN products  USING (product_id)
+EXCEPT
+SELECT order_id, product_id, qty, unit_price,
+       product_name, customer_id, customer_email
+FROM orders_flat;`,
+              lang: "sql",
+              note: "Zero rows: the flat rows can be rebuilt from the four tables."
+            },
+            {
+              text: "Change Ann's email again. Read the row count.",
+              predict: {
+                ask: "How many rows change now?",
+                answer: "One. Every order reads it through customer_id."
+              },
+              code: `UPDATE customers SET email = 'ann@new.com'
+WHERE customer_id = 7;`,
+              lang: "sql"
+            },
+            {
+              text: "Insert an order for a customer who does not exist.",
+              code: `INSERT INTO orders VALUES (104, 999);`,
+              lang: "sql",
+              note: "The foreign key rejects it. Postgres does not index foreign key columns automatically."
+            }
+          ],
+          hints: [
+            {
+              label: "Is unit_price a duplicate of price?",
+              body: "No. price is today's price. unit_price is what this order paid, a fact about the order line."
+            }
+          ],
+          solution: null
+        },
+        {
+          num: 3,
+          title: "Denormalize on purpose",
+          goal: "Add a cached total and stop it drifting.",
+          explore: [
+            {
+              text: "Raise the Pen price, then compute order 101 from order_items.",
+              predict: {
+                ask: "Pen goes from 2 to 3. What is order 101's total?",
+                answer: "Still 13. unit_price is the price paid, so history does not move."
+              },
+              code: `UPDATE products SET price = 3.00 WHERE product_id = 1;
+SELECT sum(qty * unit_price) FROM order_items
+WHERE order_id = 101;`,
+              lang: "sql"
+            },
+            {
+              text: "Cache each total on orders so list pages skip the aggregate.",
+              code: `ALTER TABLE orders ADD COLUMN total NUMERIC(12,2);
+UPDATE orders o SET total =
+  (SELECT sum(qty * unit_price) FROM order_items i
+   WHERE i.order_id = o.order_id);`,
+              lang: "sql"
+            },
+            {
+              text: "Change a quantity, then compare the cached total with the real one.",
+              predict: {
+                ask: "You change qty. Does orders.total follow?",
+                answer: "No. A copy changes only when some code changes it."
+              },
+              code: `UPDATE order_items SET qty = 10
+WHERE order_id = 101 AND product_id = 1;
+
+SELECT o.order_id, o.total, sum(i.qty * i.unit_price) AS actual
+FROM orders o JOIN order_items i USING (order_id)
+GROUP BY o.order_id
+HAVING o.total IS DISTINCT FROM sum(i.qty * i.unit_price);`,
+              lang: "sql",
+              note: "Keep this drift query: production runs it as a reconciliation job."
+            },
+            {
+              text: "Maintain the total with a trigger, change the quantity again, then read totals.",
+              code: `CREATE OR REPLACE FUNCTION sync_total() RETURNS trigger AS $$
+BEGIN
+  PERFORM 1 FROM orders
+  WHERE order_id IN (OLD.order_id, NEW.order_id)
+  ORDER BY order_id
+  FOR NO KEY UPDATE;
+
+  UPDATE orders o SET total =
+    (SELECT coalesce(sum(qty * unit_price), 0)
+     FROM order_items i WHERE i.order_id = o.order_id)
+  WHERE o.order_id IN (OLD.order_id, NEW.order_id);
+  RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_total
+AFTER INSERT OR UPDATE OR DELETE ON order_items
+FOR EACH ROW EXECUTE FUNCTION sync_total();
+
+UPDATE order_items SET qty = 4
+WHERE order_id = 101 AND product_id = 1;
+SELECT order_id, total FROM orders ORDER BY order_id;`,
+              lang: "sql",
+              note: "The row lock serializes writers of one order, so no total is computed from stale data."
+            }
+          ],
+          hints: [
+            {
+              label: "Why lock before the UPDATE?",
+              body: "Under READ COMMITTED, an UPDATE that waited can still sum old item rows. Locking first gives the next statement a fresh snapshot."
+            },
+            {
+              label: "Trigger or materialized view?",
+              body: "Trigger: always current, slower writes. Materialized view: cheap writes, stale until REFRESH. Pick by how stale reads may be."
+            }
+          ],
+          solution: null
+        }
+      ],
+      refs: [
+        {
+          type: "Postgres docs",
+          name: "Constraints",
+          url: "https://www.postgresql.org/docs/current/ddl-constraints.html",
+          desc: "Primary keys, foreign keys, unique and check."
+        },
+        {
+          type: "Postgres docs",
+          name: "Materialized Views",
+          url: "https://www.postgresql.org/docs/current/rules-materializedviews.html",
+          desc: "Stored query results you refresh on demand."
+        },
+        {
+          type: "DDIA",
+          name: "Chapter 2 — Data Models",
+          url: null,
+          desc: "Normalization, joins and the document model."
+        }
+      ],
+      qa: [
+        {
+          q: "What is normalization and why do it?",
+          a: "Organizing tables so each fact is stored once. It prevents update, insert and delete anomalies. The price is more joins on reads."
+        },
+        {
+          q: "Explain 1NF, 2NF and 3NF in one go.",
+          a: "1NF: one value per cell. 2NF: no column depends on part of a key. 3NF: no non-key column depends on another non-key column."
+        },
+        {
+          q: "How does BCNF differ from 3NF?",
+          a: "BCNF requires every determinant to be a key. With (student, course) → teacher and teacher → course, the table is 3NF but not BCNF."
+        },
+        {
+          q: "When would you denormalize?",
+          a: "When a measured read is too slow and indexes are not enough: cached totals, reporting tables. You then own consistency: trigger, same transaction or reconciliation."
+        },
+        {
+          q: "Is storing the product price on an order line denormalization?",
+          a: "No. It records the price at sale time, a different fact from today's price. Joining to the current price would rewrite history."
+        },
+        {
+          q: "How does normalization differ between OLTP and analytics?",
+          a: "OLTP usually aims for 3NF so writes stay correct. Warehouses use star schemas with wide dimension tables: fewer joins, loaded in batches."
+        },
+        {
+          q: "Does a normalized schema have to be slow?",
+          a: "Usually not. Joins on indexed keys are cheap. Check EXPLAIN first, and index foreign key columns, which Postgres does not do automatically."
+        }
+      ],
+      checklist: [
+        "Reproduced all three anomalies",
+        "Listed the dependencies of the flat table",
+        "Reached 3NF with keys and foreign keys",
+        "Verified no rows were lost after splitting",
+        "Explained why unit_price is not redundant",
+        "Kept a cached total correct with a trigger"
+      ]
+    },
+    {
       id: "db-w2",
       num: "Week 2",
       module: "db",

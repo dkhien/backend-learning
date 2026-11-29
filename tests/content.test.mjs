@@ -15,7 +15,7 @@ if (existsSync(viDir)) for (const f of readdirSync(viDir).filter(f => f.endsWith
 const i18n = load(['i18n.js'], ['i18nValidate', 'I18N_KEEP'])
 
 // Weeks authored with the full learning ladder (must stay complete and fully translated).
-const LADDER_WEEKS = ['kafka-w17', 'kafka-w18', 'rel-w19', 'obs-w20', 'infra-w9b']
+const LADDER_WEEKS = ['kafka-w17', 'kafka-w18', 'rel-w19', 'obs-w20', 'infra-w9b', 'db-w1b']
 const NO_DDIA_OK = ['infra-w9b']
 const EXPECT_ALL = process.env.FULL === '1'
 

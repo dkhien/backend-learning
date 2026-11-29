@@ -18,8 +18,8 @@ test('build succeeds and embeds i18n + PLAN_VI', () => {
     assert.ok(!('framework' in m), 'interview must not be a module')
   })
   const n = plan.modules.reduce((a, m) => a + m.weeks.length, 0)
-  assert.equal(n, 21)
-  assert.ok(plan.meta.subtitle.startsWith('21 weeks'))
+  assert.equal(n, 22)
+  assert.ok(plan.meta.subtitle.startsWith('22 weeks'))
   assert.ok(plan.interview, 'interview is kept as plan.interview')
 })
 

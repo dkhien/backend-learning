@@ -182,6 +182,203 @@ export default {
         "Sửa được bẫy DATE(column)"
       ]
     },
+    "db-w1b": {
+      num: "Tuần 1b",
+      title: "Chuẩn hoá Database (Normalization)",
+      subtitle: "Mỗi sự thật lưu một lần; chỉ copy có chủ đích",
+      tagLabels: ["DB Design", "~6 giờ"],
+      objectives: [
+        "Nhận ra update, insert và delete anomaly",
+        "Đưa một bảng phẳng lên 3NF",
+        "Giải thích 2NF, 3NF và BCNF bằng ví dụ",
+        "Denormalize có chủ đích và giữ bản copy đúng"
+      ],
+      story: "Support sửa email của Ann. Hôm sau một nửa hoá đơn vẫn gửi về địa chỉ cũ. Email đó nằm trong hàng nghìn row.",
+      intuition: {
+        analogy: "Giống danh bạ: lưu số một lần, mọi cuộc chat trỏ tới nó. Sửa một chỗ.",
+        breaks: "Có bản copy là lịch sử. Hoá đơn phải giữ giá đã trả hôm đó."
+      },
+      terms: [
+        { def: "Biết X là biết Y. Viết là X → Y." },
+        { def: "Tập cột nhỏ nhất xác định đúng một row." },
+        { def: "Một lần ghi làm sai, mất hoặc chặn dữ liệu." },
+        { def: "Mỗi ô một giá trị. Không có danh sách." },
+        { def: "Không cột nào phụ thuộc chỉ một phần của key." },
+        { def: "Cột ngoài key không phụ thuộc cột ngoài key khác." },
+        { def: "Mọi tập cột quyết định cột khác đều là key." },
+        { def: "Bản copy có chủ đích để đọc rẻ hơn." }
+      ],
+      ddiaFoundations: {
+        chapter: "Chương 2 — Data Models and Query Languages",
+        ideas: [
+          "Lưu ID thay vì copy chữ: giá trị chỉ đổi ở một chỗ.",
+          "Bản copy giúp đọc nhanh, nhưng mọi nơi ghi phải giữ chúng khớp.",
+          "Database không có join thì code ứng dụng phải tự join."
+        ],
+        read: "Quan hệ many-to-one"
+      },
+      setup: {
+        desc: "Dùng Postgres của lab. Mọi thứ nằm trong schema norm riêng.",
+        steps: [
+          { text: "Khởi động database:" },
+          { text: "Mở SQL shell và giữ nó mở:" }
+        ]
+      },
+      labs: [
+        {
+          title: "Làm hỏng một bảng phẳng",
+          goal: "Tự gây ra cả ba loại anomaly.",
+          setup: {
+            desc: "Một bảng chứa cả đơn hàng, sản phẩm và khách hàng."
+          },
+          explore: [
+            {
+              text: "Sửa email của Ann chỉ ở đơn 101, rồi đếm số email của Ann.",
+              predict: {
+                ask: "Sửa xong đơn 101, Ann có mấy email?",
+                answer: "Hai. Một sự thật nằm ở ba row mà bạn chỉ sửa hai. Update anomaly."
+              }
+            },
+            {
+              text: "Thêm một sản phẩm chưa ai đặt. Đọc lỗi.",
+              note: "Không có đơn, không có key, không có row. Insert anomaly."
+            },
+            {
+              text: "Xoá đơn duy nhất của Bob, rồi tìm Bob.",
+              predict: {
+                ask: "Xoá đơn 102 xong, email của Bob ở đâu?",
+                answer: "Không còn ở đâu. Xoá đơn hàng làm mất luôn khách hàng. Delete anomaly."
+              }
+            },
+            {
+              text: "Với mỗi cột, ghi ra cái gì quyết định nó. Cột nào chỉ cần một phần key?",
+              note: "product_name chỉ cần product_id. Các cột khách hàng chỉ cần order_id."
+            }
+          ],
+          hints: [
+            {
+              label: "Các dependency trong bảng này",
+              body: "(order_id, product_id) quyết định qty, unit_price. product_id quyết định product_name. order_id quyết định customer_id, rồi customer_id quyết định customer_email."
+            }
+          ]
+        },
+        {
+          title: "Chuẩn hoá lên 3NF",
+          goal: "Tách bảng và chứng minh không mất dữ liệu.",
+          explore: [
+            {
+              text: "Tự thiết kế bảng: mỗi determinant một bảng, có key và foreign key. Rồi so sánh."
+            },
+            {
+              text: "Chuyển dữ liệu sang. Vì sao mọi query cần DISTINCT, trừ query cuối?",
+              note: "Dữ liệu bẩn sẽ lỗi ở đây: một khách hai email làm vỡ primary key."
+            },
+            {
+              text: "Join bốn bảng rồi trừ đi bảng phẳng. Kỳ vọng không có row nào.",
+              note: "0 row: dựng lại được các row của bảng phẳng từ bốn bảng."
+            },
+            {
+              text: "Sửa email của Ann lần nữa. Đọc số row bị đổi.",
+              predict: {
+                ask: "Lần này mấy row thay đổi?",
+                answer: "Một. Mọi đơn đọc email qua customer_id."
+              }
+            },
+            {
+              text: "Insert một đơn cho khách hàng không tồn tại.",
+              note: "Foreign key từ chối. Postgres không tự tạo index cho cột foreign key."
+            }
+          ],
+          hints: [
+            {
+              label: "unit_price có trùng với price không?",
+              body: "Không. price là giá hôm nay. unit_price là giá đơn này đã trả, một sự thật về dòng đơn hàng."
+            }
+          ]
+        },
+        {
+          title: "Denormalize có chủ đích",
+          goal: "Thêm cột total được cache và chặn nó lệch.",
+          explore: [
+            {
+              text: "Tăng giá Pen, rồi tính đơn 101 từ order_items.",
+              predict: {
+                ask: "Pen tăng từ 2 lên 3. Tổng đơn 101 là bao nhiêu?",
+                answer: "Vẫn 13. unit_price là giá đã trả nên lịch sử không đổi."
+              }
+            },
+            {
+              text: "Cache tổng của mỗi đơn lên orders để trang danh sách khỏi phải aggregate."
+            },
+            {
+              text: "Đổi một số lượng, rồi so total đã cache với tổng thật.",
+              predict: {
+                ask: "Bạn đổi qty. orders.total có đổi theo không?",
+                answer: "Không. Bản copy chỉ đổi khi có code đổi nó."
+              },
+              note: "Giữ query tìm lệch này: production chạy nó như job reconciliation."
+            },
+            {
+              text: "Dùng trigger duy trì total, đổi số lượng lần nữa, rồi đọc các total.",
+              note: "Row lock xếp hàng các lần ghi cùng đơn, nên không total nào tính từ dữ liệu cũ."
+            }
+          ],
+          hints: [
+            {
+              label: "Vì sao lock trước khi UPDATE?",
+              body: "Ở READ COMMITTED, một UPDATE phải chờ vẫn có thể cộng các item cũ. Lock trước giúp câu lệnh sau có snapshot mới."
+            },
+            {
+              label: "Trigger hay materialized view?",
+              body: "Trigger: luôn đúng, ghi chậm hơn. Materialized view: ghi rẻ, dữ liệu cũ tới lần REFRESH. Chọn theo độ trễ đọc chấp nhận được."
+            }
+          ]
+        }
+      ],
+      refs: [
+        { desc: "Primary key, foreign key, unique và check." },
+        { desc: "Kết quả query được lưu, refresh khi cần." },
+        { desc: "Normalization, join và document model." }
+      ],
+      qa: [
+        {
+          q: "Normalization là gì, để làm gì?",
+          a: "Tổ chức bảng sao cho mỗi sự thật lưu một lần. Nó chặn update, insert và delete anomaly. Cái giá là nhiều join hơn khi đọc."
+        },
+        {
+          q: "Giải thích 1NF, 2NF, 3NF trong một lượt.",
+          a: "1NF: mỗi ô một giá trị. 2NF: không cột nào phụ thuộc một phần key. 3NF: cột ngoài key không phụ thuộc cột ngoài key khác."
+        },
+        {
+          q: "BCNF khác 3NF thế nào?",
+          a: "BCNF đòi mọi determinant phải là key. Với (student, course) → teacher và teacher → course, bảng đạt 3NF nhưng không đạt BCNF."
+        },
+        {
+          q: "Khi nào bạn denormalize?",
+          a: "Khi một lần đọc đã đo là quá chậm và index không đủ: total được cache, bảng báo cáo. Bạn phải lo nhất quán: trigger, cùng transaction hoặc reconciliation."
+        },
+        {
+          q: "Lưu giá sản phẩm trên dòng đơn hàng có phải denormalization?",
+          a: "Không. Nó ghi giá lúc bán, một sự thật khác với giá hôm nay. Join sang giá hiện tại sẽ viết lại lịch sử."
+        },
+        {
+          q: "Chuẩn hoá ở OLTP và analytics khác nhau thế nào?",
+          a: "OLTP thường nhắm 3NF để ghi cho đúng. Data warehouse dùng star schema với dimension table rộng: ít join hơn, nạp theo batch."
+        },
+        {
+          q: "Schema đã chuẩn hoá có nhất thiết chậm?",
+          a: "Thường là không. Join trên key có index rất rẻ. Xem EXPLAIN trước, và tự tạo index cho cột foreign key vì Postgres không tự làm."
+        }
+      ],
+      checklist: [
+        "Tái hiện đủ ba loại anomaly",
+        "Liệt kê được dependency của bảng phẳng",
+        "Đạt 3NF với key và foreign key",
+        "Xác nhận không mất row sau khi tách",
+        "Giải thích vì sao unit_price không thừa",
+        "Giữ total đúng bằng trigger"
+      ]
+    },
     "db-w2": {
       num: "Tuần 2",
       title: "Partitioning, Trigger & Migration",

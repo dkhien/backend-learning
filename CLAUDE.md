@@ -349,6 +349,7 @@ Key functions:
 | Week ID | Title | Labs |
 |---------|-------|------|
 | `db-w1` | B-tree Indexes & EXPLAIN ANALYZE | 1: Sequential scan, 2: Add indexes, 3: Index traps |
+| `db-w1b` | Database Normalization | 1: Anomalies, 2: Normalize to 3NF, 3: Denormalize on purpose |
 | `db-w2` | Partitioning, DB Design & Triggers | 1: Partitioned table, 2: Audit trigger, 3: Liquibase |
 | `db-w3` | Query Optimizer, Statistics & Connection Pools | 1: Stale statistics, 2: HikariCP exhaustion, 3: N+1 problem |
 | `db-w4` | Locking, Deadlocks & Isolation Levels | 1: Isolation anomalies, 2: Deadlock reproduce & fix |
